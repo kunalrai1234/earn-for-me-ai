@@ -285,6 +285,23 @@ class DailyReport(BaseModel):
     created_at: str = Field(default_factory=utc_now_iso)
 
 
+class SkillMaturityLevel(int, Enum):
+    LEARNING = 1
+    BASIC_IMPLEMENTATION = 2
+    TESTED_CAPABILITY = 3
+    PRODUCTION_READY = 4
+    ADVANCED_CAPABILITY = 5
+
+
+SKILL_MATURITY_LABELS: dict[int, str] = {
+    1: "LEVEL 1: Learning",
+    2: "LEVEL 2: Basic implementation",
+    3: "LEVEL 3: Tested capability",
+    4: "LEVEL 4: Production-ready",
+    5: "LEVEL 5: Advanced capability",
+}
+
+
 class SkillRecord(BaseModel):
     skill_id: str
     skill_name: str
@@ -295,10 +312,34 @@ class SkillRecord(BaseModel):
     test_results: dict[str, Any] = Field(default_factory=dict)
     accuracy_score: float = 0.0
     avg_execution_ms: float = 0.0
+    error_rate: float = 0.0
+    practice_tasks_completed: int = 0
+    maturity_level: int = SkillMaturityLevel.LEARNING.value
+    maturity_label: str = SKILL_MATURITY_LABELS[1]
+    service_launch_proposal: dict[str, Any] = Field(default_factory=dict)
     validation_status: str = "untested"  # untested | passed | failed
     production_approval_status: str = "pending_validation"  # pending_validation | approved | rejected
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class ServiceOpportunity(BaseModel):
+    id: int | None = None
+    category: str
+    service_name: str
+    skill_id: str
+    market_demand: float
+    available_jobs_count: int = 0
+    competition: float
+    required_skill_level: str = "intermediate"
+    learning_time_hours: float = 2.0
+    development_cost: float
+    potential_project_budget_usd: float
+    existing_skill_compatibility: float = 50.0
+    risk_and_platform_restrictions: str = "low_risk_permitted"
+    priority_score: float
+    status: str = "discovered"  # discovered | developing | validated | launched
+    discovered_at: str = Field(default_factory=utc_now_iso)
 
 
 class SkillGap(BaseModel):
@@ -317,6 +358,8 @@ class SkillGap(BaseModel):
 class QueuedTask(BaseModel):
     queue_id: str = Field(default_factory=lambda: new_id("qtask"))
     task_type: str
+    queue_lane: str = "client_work"  # client_work | job_discovery | skill_development | portfolio_development | quality_testing
+    priority: int = 1
     target_env: str = "cloud"  # cloud | local
     assigned_agent: str
     payload: dict[str, Any] = Field(default_factory=dict)

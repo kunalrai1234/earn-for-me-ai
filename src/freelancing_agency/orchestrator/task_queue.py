@@ -26,10 +26,14 @@ class PersistentTaskQueue:
         assigned_agent: str,
         payload: dict[str, Any] | None = None,
         target_env: str = "cloud",
+        queue_lane: str = "client_work",
+        priority: int = 1,
         max_attempts: int = 3,
     ) -> QueuedTask:
         qtask = QueuedTask(
             task_type=task_type,
+            queue_lane=queue_lane,
+            priority=priority,
             target_env=target_env,
             assigned_agent=assigned_agent,
             payload=payload or {},
@@ -38,11 +42,12 @@ class PersistentTaskQueue:
         self.db.enqueue_task(qtask)
         return qtask
 
-    def lease(self, *, worker_id: str, target_env: str = "cloud") -> QueuedTask | None:
+    def lease(self, *, worker_id: str, target_env: str = "cloud", queue_lane: str | None = None) -> QueuedTask | None:
         return self.db.lease_next_task(
             worker_id=worker_id,
             target_env=target_env,
             lease_expires_at=self._expiry_iso(),
+            queue_lane=queue_lane,
         )
 
     def checkpoint(self, queue_id: str, state: dict[str, Any]) -> None:

@@ -24,6 +24,8 @@ from .schemas import (
     Proposal,
     QAReport,
     QueuedTask,
+    SKILL_MATURITY_LABELS,
+    ServiceOpportunity,
     SkillGap,
     SkillRecord,
     Transaction,
@@ -295,10 +297,34 @@ CREATE TABLE IF NOT EXISTS skills_registry (
     test_results_json TEXT NOT NULL DEFAULT '{}',
     accuracy_score REAL NOT NULL DEFAULT 0.0,
     avg_execution_ms REAL NOT NULL DEFAULT 0.0,
+    error_rate REAL NOT NULL DEFAULT 0.0,
+    practice_tasks_completed INTEGER NOT NULL DEFAULT 0,
+    maturity_level INTEGER NOT NULL DEFAULT 1,
+    maturity_label TEXT NOT NULL DEFAULT 'LEVEL 1: Learning',
+    service_launch_proposal_json TEXT NOT NULL DEFAULT '{}',
     validation_status TEXT NOT NULL DEFAULT 'untested',
     production_approval_status TEXT NOT NULL DEFAULT 'pending_validation',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS service_opportunities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL UNIQUE,
+    service_name TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    market_demand REAL NOT NULL,
+    available_jobs_count INTEGER NOT NULL DEFAULT 0,
+    competition REAL NOT NULL,
+    required_skill_level TEXT NOT NULL DEFAULT 'intermediate',
+    learning_time_hours REAL NOT NULL DEFAULT 2.0,
+    development_cost REAL NOT NULL,
+    potential_project_budget_usd REAL NOT NULL,
+    existing_skill_compatibility REAL NOT NULL DEFAULT 50.0,
+    risk_and_platform_restrictions TEXT NOT NULL DEFAULT 'low_risk_permitted',
+    priority_score REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'discovered',
+    discovered_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS skill_gaps (
@@ -317,6 +343,8 @@ CREATE TABLE IF NOT EXISTS skill_gaps (
 CREATE TABLE IF NOT EXISTS task_queue (
     queue_id TEXT PRIMARY KEY,
     task_type TEXT NOT NULL,
+    queue_lane TEXT NOT NULL DEFAULT 'client_work',
+    priority INTEGER NOT NULL DEFAULT 1,
     target_env TEXT NOT NULL DEFAULT 'cloud',
     assigned_agent TEXT NOT NULL,
     payload_json TEXT NOT NULL DEFAULT '{}',
@@ -583,6 +611,21 @@ class DatabaseManager:
                     conn.execute("ALTER TABLE tasks ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT '{}'")
                 if "idempotency_key" not in cols:
                     conn.execute("ALTER TABLE tasks ADD COLUMN idempotency_key TEXT")
+                sr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(skills_registry)").fetchall()}
+                for col_name, col_def in (
+                    ("error_rate", "REAL NOT NULL DEFAULT 0.0"),
+                    ("practice_tasks_completed", "INTEGER NOT NULL DEFAULT 0"),
+                    ("maturity_level", "INTEGER NOT NULL DEFAULT 1"),
+                    ("maturity_label", "TEXT NOT NULL DEFAULT 'LEVEL 1: Learning'"),
+                    ("service_launch_proposal_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ):
+                    if col_name not in sr_cols:
+                        conn.execute(f"ALTER TABLE skills_registry ADD COLUMN {col_name} {col_def}")
+                tq_cols = {r["name"] for r in conn.execute("PRAGMA table_info(task_queue)").fetchall()}
+                if "queue_lane" not in tq_cols:
+                    conn.execute("ALTER TABLE task_queue ADD COLUMN queue_lane TEXT NOT NULL DEFAULT 'client_work'")
+                if "priority" not in tq_cols:
+                    conn.execute("ALTER TABLE task_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
@@ -1635,18 +1678,21 @@ class DatabaseManager:
             return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
-    # Skill Registry & Skill Gaps
+    # Skill Registry, Versions, Tests, Service Opportunities & Portfolio
     # ------------------------------------------------------------------
-    def upsert_skill(self, skill: SkillRecord) -> None:
+    def upsert_skill(self, skill: SkillRecord, *, changelog: str = "") -> None:
+        now = utc_now_iso()
+        label = skill.maturity_label or SKILL_MATURITY_LABELS.get(skill.maturity_level, "LEVEL 1: Learning")
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO skills_registry (
                     skill_id, skill_name, category, version, module_path,
                     required_dependencies_json, test_results_json, accuracy_score,
-                    avg_execution_ms, validation_status, production_approval_status,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    avg_execution_ms, error_rate, practice_tasks_completed,
+                    maturity_level, maturity_label, service_launch_proposal_json,
+                    validation_status, production_approval_status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(skill_id) DO UPDATE SET
                     skill_name = excluded.skill_name,
                     category = excluded.category,
@@ -1656,6 +1702,11 @@ class DatabaseManager:
                     test_results_json = excluded.test_results_json,
                     accuracy_score = excluded.accuracy_score,
                     avg_execution_ms = excluded.avg_execution_ms,
+                    error_rate = excluded.error_rate,
+                    practice_tasks_completed = excluded.practice_tasks_completed,
+                    maturity_level = excluded.maturity_level,
+                    maturity_label = excluded.maturity_label,
+                    service_launch_proposal_json = excluded.service_launch_proposal_json,
                     validation_status = excluded.validation_status,
                     production_approval_status = excluded.production_approval_status,
                     updated_at = excluded.updated_at
@@ -1670,11 +1721,49 @@ class DatabaseManager:
                     json.dumps(skill.test_results),
                     skill.accuracy_score,
                     skill.avg_execution_ms,
+                    skill.error_rate,
+                    skill.practice_tasks_completed,
+                    skill.maturity_level,
+                    label,
+                    json.dumps(skill.service_launch_proposal),
                     skill.validation_status,
                     skill.production_approval_status,
                     skill.created_at,
-                    utc_now_iso(),
+                    now,
                 ),
+            )
+            conn.execute(
+                """
+                INSERT INTO skills (skill_id, skill_name, category, active_version, status, approved_for_production, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(skill_id) DO UPDATE SET
+                    skill_name = excluded.skill_name,
+                    category = excluded.category,
+                    active_version = excluded.active_version,
+                    status = excluded.status,
+                    approved_for_production = excluded.approved_for_production,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    skill.skill_id,
+                    skill.skill_name,
+                    skill.category,
+                    skill.version,
+                    skill.validation_status,
+                    int(skill.production_approval_status == "approved" and skill.maturity_level >= 4),
+                    skill.created_at,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO skill_versions (skill_id, version, module_path, changelog, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(skill_id, version) DO UPDATE SET
+                    module_path = excluded.module_path,
+                    changelog = excluded.changelog
+                """,
+                (skill.skill_id, skill.version, skill.module_path, changelog or f"Updated to v{skill.version}", now),
             )
 
     def _row_to_skill(self, r: sqlite3.Row) -> SkillRecord:
@@ -1688,11 +1777,163 @@ class DatabaseManager:
             test_results=json.loads(r["test_results_json"]),
             accuracy_score=r["accuracy_score"],
             avg_execution_ms=r["avg_execution_ms"],
+            error_rate=r["error_rate"],
+            practice_tasks_completed=r["practice_tasks_completed"],
+            maturity_level=r["maturity_level"],
+            maturity_label=r["maturity_label"],
+            service_launch_proposal=json.loads(r["service_launch_proposal_json"]),
             validation_status=r["validation_status"],
             production_approval_status=r["production_approval_status"],
             created_at=r["created_at"],
             updated_at=r["updated_at"],
         )
+
+    def list_skill_versions(self, skill_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM skill_versions WHERE skill_id = ? ORDER BY id DESC", (skill_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_skill_test(
+        self,
+        *,
+        skill_id: str,
+        version: str,
+        passed: bool,
+        accuracy_score: float,
+        execution_ms: float,
+        report: dict[str, Any],
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO skill_tests (skill_id, version, passed, accuracy_score, execution_ms, report_json, tested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (skill_id, version, int(passed), accuracy_score, execution_ms, json.dumps(report), utc_now_iso()),
+            )
+            return int(cur.lastrowid)
+
+    def list_skill_tests(self, skill_id: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if skill_id:
+                rows = conn.execute(
+                    "SELECT * FROM skill_tests WHERE skill_id = ? ORDER BY id DESC", (skill_id,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM skill_tests ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_service_opportunity(self, opp: ServiceOpportunity) -> int:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO service_opportunities (
+                    category, service_name, skill_id, market_demand, available_jobs_count,
+                    competition, required_skill_level, learning_time_hours, development_cost,
+                    potential_project_budget_usd, existing_skill_compatibility,
+                    risk_and_platform_restrictions, priority_score, status, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(category) DO UPDATE SET
+                    service_name = excluded.service_name,
+                    skill_id = excluded.skill_id,
+                    market_demand = excluded.market_demand,
+                    available_jobs_count = excluded.available_jobs_count,
+                    competition = excluded.competition,
+                    required_skill_level = excluded.required_skill_level,
+                    learning_time_hours = excluded.learning_time_hours,
+                    development_cost = excluded.development_cost,
+                    potential_project_budget_usd = excluded.potential_project_budget_usd,
+                    existing_skill_compatibility = excluded.existing_skill_compatibility,
+                    risk_and_platform_restrictions = excluded.risk_and_platform_restrictions,
+                    priority_score = excluded.priority_score,
+                    status = excluded.status
+                """,
+                (
+                    opp.category,
+                    opp.service_name,
+                    opp.skill_id,
+                    opp.market_demand,
+                    opp.available_jobs_count,
+                    opp.competition,
+                    opp.required_skill_level,
+                    opp.learning_time_hours,
+                    opp.development_cost,
+                    opp.potential_project_budget_usd,
+                    opp.existing_skill_compatibility,
+                    opp.risk_and_platform_restrictions,
+                    opp.priority_score,
+                    opp.status,
+                    opp.discovered_at,
+                ),
+            )
+            row = conn.execute("SELECT id FROM service_opportunities WHERE category = ?", (opp.category,)).fetchone()
+            return int(row["id"])
+
+    def list_service_opportunities(self) -> list[ServiceOpportunity]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM service_opportunities ORDER BY priority_score DESC").fetchall()
+            return [
+                ServiceOpportunity(
+                    id=r["id"],
+                    category=r["category"],
+                    service_name=r["service_name"],
+                    skill_id=r["skill_id"],
+                    market_demand=r["market_demand"],
+                    available_jobs_count=r["available_jobs_count"],
+                    competition=r["competition"],
+                    required_skill_level=r["required_skill_level"],
+                    learning_time_hours=r["learning_time_hours"],
+                    development_cost=r["development_cost"],
+                    potential_project_budget_usd=r["potential_project_budget_usd"],
+                    existing_skill_compatibility=r["existing_skill_compatibility"],
+                    risk_and_platform_restrictions=r["risk_and_platform_restrictions"],
+                    priority_score=r["priority_score"],
+                    status=r["status"],
+                    discovered_at=r["discovered_at"],
+                )
+                for r in rows
+            ]
+
+    def save_portfolio_project(
+        self,
+        *,
+        category: str,
+        title: str,
+        description: str,
+        tools_used: list[str],
+        output_dir: str,
+        platform_variant: str = "general",
+        label: str = "DEMO PROJECT",
+        approval_status: str = "pending",
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO portfolio_projects (
+                    category, title, label, is_demo_sample, description,
+                    tools_used_json, output_dir, platform_variant, approval_status, created_at
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    category,
+                    title,
+                    label,
+                    description,
+                    json.dumps(tools_used),
+                    output_dir,
+                    platform_variant,
+                    approval_status,
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_portfolio_projects(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM portfolio_projects ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
 
     def get_skill(self, skill_id: str) -> SkillRecord | None:
         with self.connect() as conn:
@@ -1783,14 +2024,16 @@ class DatabaseManager:
             conn.execute(
                 """
                 INSERT INTO task_queue (
-                    queue_id, task_type, target_env, assigned_agent, payload_json,
+                    queue_id, task_type, queue_lane, priority, target_env, assigned_agent, payload_json,
                     status, lease_owner, lease_expires_at, attempt, max_attempts,
                     checkpoint_json, result_json, error_info, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     qtask.queue_id,
                     qtask.task_type,
+                    qtask.queue_lane,
+                    qtask.priority,
                     qtask.target_env,
                     qtask.assigned_agent,
                     json.dumps(qtask.payload),
@@ -1812,6 +2055,8 @@ class DatabaseManager:
         return QueuedTask(
             queue_id=r["queue_id"],
             task_type=r["task_type"],
+            queue_lane=r["queue_lane"],
+            priority=r["priority"],
             target_env=r["target_env"],
             assigned_agent=r["assigned_agent"],
             payload=json.loads(r["payload_json"]),
@@ -1828,11 +2073,10 @@ class DatabaseManager:
         )
 
     def lease_next_task(
-        self, *, worker_id: str, target_env: str, lease_expires_at: str
+        self, *, worker_id: str, target_env: str, lease_expires_at: str, queue_lane: str | None = None
     ) -> QueuedTask | None:
         now = utc_now_iso()
         with self.connect() as conn:
-            # Recover expired leases first so interrupted tasks resume automatically
             conn.execute(
                 """
                 UPDATE task_queue
@@ -1841,14 +2085,24 @@ class DatabaseManager:
                 """,
                 (now, now),
             )
-            row = conn.execute(
-                """
-                SELECT * FROM task_queue
-                WHERE status = 'queued' AND target_env = ? AND attempt < max_attempts
-                ORDER BY created_at ASC LIMIT 1
-                """,
-                (target_env,),
-            ).fetchone()
+            if queue_lane:
+                row = conn.execute(
+                    """
+                    SELECT * FROM task_queue
+                    WHERE status = 'queued' AND target_env = ? AND queue_lane = ? AND attempt < max_attempts
+                    ORDER BY priority ASC, created_at ASC LIMIT 1
+                    """,
+                    (target_env, queue_lane),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM task_queue
+                    WHERE status = 'queued' AND target_env = ? AND attempt < max_attempts
+                    ORDER BY priority ASC, created_at ASC LIMIT 1
+                    """,
+                    (target_env,),
+                ).fetchone()
             if not row:
                 return None
             qid = row["queue_id"]

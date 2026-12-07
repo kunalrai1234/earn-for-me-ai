@@ -1,12 +1,19 @@
-"""Skill Builder Agent: develops reusable versioned Python skill modules, datasets, tests, and docs."""
+"""Skill Builder Agent: 12-step skill development, 5 practice tasks, demo output, service launch & rollback."""
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
-from ..database.schemas import AgentMessage, AgentTask, SkillRecord
+from ..database.schemas import (
+    AgentMessage,
+    AgentTask,
+    SKILL_MATURITY_LABELS,
+    SkillMaturityLevel,
+    SkillRecord,
+)
 from .base import BaseAgent
 from .skill_discovery import CATEGORY_SKILL_CATALOG
 
@@ -19,8 +26,8 @@ def _bump_patch_version(version: str) -> str:
 
 
 def _render_skill_bundle(category: str, skill_id: str, skill_name: str, version: str) -> dict[str, Any]:
-    """Generate real, executable Python skill code, sample dataset, pytest suite, and SKILL.md."""
-    if category == "data_analysis":
+    """Generate real reusable Python code, 5 diverse practice datasets, pytest suite, and learning plan."""
+    if category in ("data_analysis", "data_analytics", "business_reporting"):
         deps = ["pandas", "openpyxl"]
         skill_code = '''"""Reusable Skill: Statistical KPI Summary Analysis."""
 from __future__ import annotations
@@ -33,19 +40,20 @@ def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     src = Path(input_data["input_file"])
     df = pd.read_csv(src) if src.suffix.lower() == ".csv" else pd.read_excel(src)
+    df = df.dropna(how="all")
     numeric = df.select_dtypes(include=["number"])
     summary_rows = []
     for col in numeric.columns:
         summary_rows.append({
             "metric": col,
             "count": int(numeric[col].count()),
-            "sum": round(float(numeric[col].sum()), 2),
-            "mean": round(float(numeric[col].mean()), 2),
-            "min": round(float(numeric[col].min()), 2),
-            "max": round(float(numeric[col].max()), 2),
+            "sum": round(float(numeric[col].sum()), 2) if numeric[col].count() else 0.0,
+            "mean": round(float(numeric[col].mean()), 2) if numeric[col].count() else 0.0,
+            "min": round(float(numeric[col].min()), 2) if numeric[col].count() else 0.0,
+            "max": round(float(numeric[col].max()), 2) if numeric[col].count() else 0.0,
         })
     summary_df = pd.DataFrame(summary_rows)
-    out_xlsx = output_dir / "kpi_analysis_output.xlsx"
+    out_xlsx = output_dir / f"{src.stem}_kpi_analysis.xlsx"
     with pd.ExcelWriter(out_xlsx, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Source_Data", index=False)
         summary_df.to_excel(writer, sheet_name="KPI_Summary", index=False)
@@ -55,15 +63,20 @@ def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         "summary": summary_rows,
     }
 '''
-        sample_data = "Region,Revenue,Units\nNorth,1200,10\nSouth,800,8\nEast,1000,12\n"
-        sample_filename = "sample_sales.csv"
+        practice_files = {
+            "task_1.csv": "Region,Revenue,Units\nNorth,1200,10\nSouth,800,8\nEast,1000,12\n",
+            "task_2.csv": "Channel,Revenue,Units\nWeb,500,5\nMobile,750,9\nRetail,250,3\n",
+            "task_3.csv": "Month,Revenue,Units\nJan,100.5,2\nFeb,200.5,4\n",
+            "task_4.csv": "Team,Revenue,Units\nAlpha,0,0\nBeta,100,1\n",
+            "task_5.csv": "Segment,Revenue,Units\nSMB,340,4\nEnterprise,1660,16\nMidMarket,500,5\n",
+        }
         test_code = '''from pathlib import Path
 import openpyxl
 from skill import run
 
 
 def test_kpi_analysis_skill(tmp_path: Path) -> None:
-    sample = Path(__file__).parent / "sample_sales.csv"
+    sample = Path(__file__).parent / "practice_inputs" / "task_1.csv"
     res = run({"input_file": str(sample)}, tmp_path)
     out = Path(res["output_file"])
     assert out.exists()
@@ -94,14 +107,9 @@ def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     with Image.open(src) as img:
         resized = img.convert("RGB").resize((width, height))
         resized.save(out_path, format="PNG")
-    return {
-        "output_file": str(out_path),
-        "target_size": [width, height],
-        "format": "PNG",
-    }
+    return {"output_file": str(out_path), "target_size": [width, height], "format": "PNG"}
 '''
-        sample_data = "__GENERATE_PNG__"
-        sample_filename = "sample_image.png"
+        practice_files = {f"task_{i}.png": "__GENERATE_PNG__" for i in range(1, 6)}
         test_code = '''from pathlib import Path
 from PIL import Image
 from skill import run
@@ -138,19 +146,24 @@ def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         df["title"] = df["title"].astype(str).str.strip().str.title()
     if "price" in df.columns:
         df["price"] = pd.to_numeric(df["price"].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce").round(2)
-    out_xlsx = output_dir / "normalized_listings.xlsx"
+    out_xlsx = output_dir / f"{src.stem}_normalized_listings.xlsx"
     df.to_excel(out_xlsx, index=False)
     return {"output_file": str(out_xlsx), "listing_count": int(len(df))}
 '''
-        sample_data = "SKU,Title,Price\n sku-01 , wireless mouse ,$24.50\nsku-01,wireless mouse,$24.50\nsku-02,usb hub,$19.00\n"
-        sample_filename = "sample_listings.csv"
+        practice_files = {
+            "task_1.csv": "SKU,Title,Price\n sku-01 , wireless mouse ,$24.50\nsku-01,wireless mouse,$24.50\nsku-02,usb hub,$19.00\n",
+            "task_2.csv": "SKU,Title,Price\nsku-10,laptop stand,$39.99\nsku-11,desk mat,$15.00\n",
+            "task_3.csv": "SKU,Title,Price\nsku-20,webcam hd,$59.00\n",
+            "task_4.csv": "SKU,Title,Price\nsku-30,keyboard,$79.50\nsku-30,keyboard,$79.50\n",
+            "task_5.csv": "SKU,Title,Price\nsku-40,monitor arm,$89.00\nsku-41,usb cable,$9.99\n",
+        }
         test_code = '''from pathlib import Path
 import pandas as pd
 from skill import run
 
 
 def test_product_listing_skill(tmp_path: Path) -> None:
-    sample = Path(__file__).parent / "sample_listings.csv"
+    sample = Path(__file__).parent / "practice_inputs" / "task_1.csv"
     res = run({"input_file": str(sample)}, tmp_path)
     out = Path(res["output_file"])
     assert out.exists()
@@ -199,32 +212,34 @@ class _TableParser(HTMLParser):
 
 def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    html_text = Path(input_data["input_file"]).read_text(encoding="utf-8")
+    src = Path(input_data["input_file"])
+    html_text = src.read_text(encoding="utf-8")
     parser = _TableParser()
     parser.feed(html_text)
     headers = parser.rows[0]
     df = pd.DataFrame(parser.rows[1:], columns=headers)
-    out_xlsx = output_dir / "extracted_html_table.xlsx"
+    out_xlsx = output_dir / f"{src.stem}_extracted_table.xlsx"
     df.to_excel(out_xlsx, index=False)
     return {"output_file": str(out_xlsx), "rows_extracted": int(len(df))}
 '''
-        sample_data = "<table><tr><th>Company</th><th>City</th></tr><tr><td>Alpha</td><td>Austin</td></tr><tr><td>Beta</td><td>Denver</td></tr></table>"
-        sample_filename = "sample_table.html"
+        practice_files = {
+            f"task_{i}.html": f"<table><tr><th>Company</th><th>City</th></tr><tr><td>Firm{i}A</td><td>Austin</td></tr><tr><td>Firm{i}B</td><td>Denver</td></tr></table>"
+            for i in range(1, 6)
+        }
         test_code = '''from pathlib import Path
 import pandas as pd
 from skill import run
 
 
 def test_html_table_extractor(tmp_path: Path) -> None:
-    sample = Path(__file__).parent / "sample_table.html"
+    sample = Path(__file__).parent / "practice_inputs" / "task_1.html"
     res = run({"input_file": str(sample)}, tmp_path)
     assert res["rows_extracted"] == 2
     df = pd.read_excel(res["output_file"])
-    assert list(df["Company"]) == ["Alpha", "Beta"]
+    assert list(df["Company"]) == ["Firm1A", "Firm1B"]
 '''
 
     else:
-        # Generic reusable Python automation / document / reporting / VA skill
         deps = ["pandas", "openpyxl"]
         skill_code = f'''"""Reusable Skill: {skill_name}."""
 from __future__ import annotations
@@ -246,19 +261,24 @@ def run(input_data: dict[str, Any], output_dir: Path) -> dict[str, Any]:
         lines = [ln.strip() for ln in src.read_text(encoding="utf-8").splitlines() if ln.strip()]
         df = pd.DataFrame({{"item": lines}})
     df = df.dropna(how="all").drop_duplicates().reset_index(drop=True)
-    out_xlsx = output_dir / "{skill_id}_output.xlsx"
+    out_xlsx = output_dir / f"{{src.stem}}_{skill_id}_output.xlsx"
     df.to_excel(out_xlsx, index=False)
     return {{"output_file": str(out_xlsx), "rows_processed": int(len(df))}}
 '''
-        sample_data = json.dumps([{"task": "Reconcile invoices", "priority": "high"}, {"task": "Send summary", "priority": "medium"}])
-        sample_filename = "sample_input.json"
+        practice_files = {
+            "task_1.json": json.dumps([{"task": "Reconcile invoices", "priority": "high"}, {"task": "Send summary", "priority": "medium"}]),
+            "task_2.json": json.dumps([{"task": "Format report", "priority": "high"}, {"task": "Verify links", "priority": "low"}]),
+            "task_3.json": json.dumps([{"task": "Clean CRM sheet", "priority": "high"}]),
+            "task_4.json": json.dumps([{"task": "Export CSV", "priority": "medium"}, {"task": "Export CSV", "priority": "medium"}]),
+            "task_5.json": json.dumps([{"task": "Audit data", "priority": "high"}, {"task": "Archive log", "priority": "low"}, {"task": "Update status", "priority": "medium"}]),
+        }
         test_code = f'''from pathlib import Path
 import pandas as pd
 from skill import run
 
 
 def test_{skill_id}_skill(tmp_path: Path) -> None:
-    sample = Path(__file__).parent / "{sample_filename}"
+    sample = Path(__file__).parent / "practice_inputs" / "task_1.json"
     res = run({{"input_file": str(sample)}}, tmp_path)
     out = Path(res["output_file"])
     assert out.exists()
@@ -270,8 +290,8 @@ def test_{skill_id}_skill(tmp_path: Path) -> None:
     return {
         "dependencies": deps,
         "skill_code": skill_code,
-        "sample_data": sample_data,
-        "sample_filename": sample_filename,
+        "practice_files": practice_files,
+        "sample_filename": next(iter(practice_files.keys())),
         "test_code": test_code,
     }
 
@@ -296,21 +316,42 @@ class SkillBuilderAgent(BaseAgent):
 
         lib_root = self.ctx.config.skills_library_dir or Path("src/freelancing_agency/skills/library")
         version_dir = lib_root / sid / f"v{version}"
-        version_dir.mkdir(parents=True, exist_ok=True)
+        practice_dir = version_dir / "practice_inputs"
+        practice_dir.mkdir(parents=True, exist_ok=True)
 
         bundle = _render_skill_bundle(category, sid, sname, version)
 
-        # Write skill module, sample dataset, pytest test, documentation, and manifest
+        # Steps 1, 4, 5: Research, learning plan & study documentation
+        learning_plan = {
+            "skill_id": sid,
+            "skill_name": sname,
+            "category": category,
+            "version": version,
+            "learning_steps": [
+                "1. Research domain requirements and target deliverables",
+                "2. Check SkillRegistry for existing approved capability",
+                "3. Define edge-case handling & validation rules",
+                "4. Study official library docs (Pandas/OpenPyXL/PyMuPDF/Pillow)",
+                "5. Implement reusable Python module and 5 practice datasets",
+            ],
+            "improvement_feedback": improvement_feedback,
+        }
+        (version_dir / "learning_plan.json").write_text(json.dumps(learning_plan, indent=2), encoding="utf-8")
+
+        # Step 6: Reusable Python module
         skill_path = version_dir / "skill.py"
         skill_path.write_text(bundle["skill_code"], encoding="utf-8")
 
-        sample_path = version_dir / bundle["sample_filename"]
-        if bundle["sample_data"] == "__GENERATE_PNG__":
-            from PIL import Image
-            Image.new("RGB", (240, 180), color=(40, 100, 180)).save(sample_path)
-        else:
-            sample_path.write_text(bundle["sample_data"], encoding="utf-8")
+        # Step 7: 5 diverse practice datasets
+        for fname, content in bundle["practice_files"].items():
+            fpath = practice_dir / fname
+            if content == "__GENERATE_PNG__":
+                from PIL import Image
+                Image.new("RGB", (240, 180), color=(40, 100, 180)).save(fpath)
+            else:
+                fpath.write_text(content, encoding="utf-8")
 
+        # Step 9 test suite
         test_path = version_dir / "test_skill.py"
         test_path.write_text(bundle["test_code"], encoding="utf-8")
 
@@ -320,6 +361,7 @@ class SkillBuilderAgent(BaseAgent):
             f"- **Category:** `{category}`\n"
             f"- **Version:** `{version}`\n"
             f"- **Dependencies:** `{', '.join(bundle['dependencies'])}`\n"
+            f"- **Practice Datasets:** {len(bundle['practice_files'])} scenarios under `practice_inputs/`\n"
             f"- **Entrypoint:** `run(input_data: dict, output_dir: Path) -> dict`\n"
             + (f"- **Improvement Notes:** {improvement_feedback}\n" if improvement_feedback else "")
         )
@@ -332,7 +374,8 @@ class SkillBuilderAgent(BaseAgent):
                     "category": category,
                     "version": version,
                     "dependencies": bundle["dependencies"],
-                    "sample_file": bundle["sample_filename"],
+                    "sample_file": f"practice_inputs/{bundle['sample_filename']}",
+                    "practice_files": [f"practice_inputs/{f}" for f in bundle["practice_files"]],
                     "test_file": "test_skill.py",
                 },
                 indent=2,
@@ -340,7 +383,7 @@ class SkillBuilderAgent(BaseAgent):
             encoding="utf-8",
         )
 
-        # Register as untested; never deploy untested generated code
+        # Never deploy untested code; starts at LEVEL 2 (Basic implementation), pending validation
         record = SkillRecord(
             skill_id=sid,
             skill_name=sname,
@@ -351,30 +394,158 @@ class SkillBuilderAgent(BaseAgent):
             test_results={},
             accuracy_score=0.0,
             avg_execution_ms=0.0,
+            error_rate=0.0,
+            practice_tasks_completed=0,
+            maturity_level=SkillMaturityLevel.BASIC_IMPLEMENTATION.value,
+            maturity_label=SKILL_MATURITY_LABELS[2],
             validation_status="untested",
             production_approval_status="pending_validation",
         )
-        self.ctx.db.upsert_skill(record)
+        self.ctx.db.upsert_skill(record, changelog=improvement_feedback or "Initial skill build with 5 practice tasks")
         self.ctx.db.update_skill_gap_status(sname, "built")
         self.ctx.db.log_audit(
             self.name,
             "skill_module_built",
             "skill",
             sid,
-            details={"version": version, "category": category, "module_path": str(skill_path)},
+            details={"version": version, "category": category, "practice_datasets": len(bundle["practice_files"])},
         )
         return record
 
+    def generate_service_launch_assets(self, skill_id: str) -> dict[str, Any]:
+        """Steps 10-12: Generate DEMO PROJECT output, service launch proposal & approval request."""
+        rec = self.ctx.db.get_skill(skill_id)
+        if rec is None:
+            raise ValueError(f"Skill '{skill_id}' not found.")
+        if rec.maturity_level < SkillMaturityLevel.PRODUCTION_READY.value or rec.validation_status != "passed":
+            raise RuntimeError(
+                f"Skill '{skill_id}' is at {rec.maturity_label}; only Level 4/5 validated skills can launch services."
+            )
+
+        from ..skills.loader import SkillLoader
+
+        loader = SkillLoader(self.ctx.db)
+        version_dir = Path(rec.module_path).parent
+        manifest = json.loads((version_dir / "manifest.json").read_text(encoding="utf-8"))
+        demo_dir = (self.ctx.config.deliverables_dir or Path("data/deliverables")) / "demo_portfolio" / skill_id
+        demo_res = loader.execute_skill(
+            skill_id, {"input_file": str(version_dir / manifest["sample_file"])}, demo_dir
+        )
+
+        spec = CATEGORY_SKILL_CATALOG.get(rec.category, {})
+        est_hours = float(spec.get("learning_hours", 2.0))
+        recommended_price = float(spec.get("avg_budget_usd", 120.0))
+
+        portfolio_desc = (
+            f"DEMO PROJECT / SAMPLE WORK — {rec.skill_name}. "
+            f"Demonstrates automated execution using {', '.join(rec.required_dependencies)} "
+            f"validated at {rec.accuracy_score:.1f}% benchmark accuracy."
+        )
+        portfolio_id = self.ctx.db.save_portfolio_project(
+            category=rec.category,
+            title=f"DEMO PROJECT: {rec.skill_name}",
+            description=portfolio_desc,
+            tools_used=rec.required_dependencies,
+            output_dir=str(demo_dir),
+            label="DEMO PROJECT",
+            approval_status="pending",
+        )
+
+        launch_proposal = {
+            "skill_id": rec.skill_id,
+            "service_title": rec.skill_name,
+            "service_description": (
+                f"Professional {rec.category.replace('_', ' ')} service powered by tested Python automation "
+                f"({', '.join(rec.required_dependencies)}) with automated QA verification."
+            ),
+            "portfolio_project_id": portfolio_id,
+            "portfolio_description": portfolio_desc,
+            "demo_output_file": demo_res.get("output_file", ""),
+            "estimated_delivery_days": max(1, round(est_hours / 2.0)),
+            "recommended_price_usd": recommended_price,
+            "target_categories": [rec.category],
+            "sample_work_disclosure": "SAMPLE WORK / DEMO PROJECT - Not paid client work",
+        }
+        rec.service_launch_proposal = launch_proposal
+        self.ctx.db.upsert_skill(rec, changelog="Generated demo project & service launch proposal")
+
+        approval_id = self.ctx.db.create_approval(
+            entity_type="service_launch",
+            entity_id=rec.skill_id,
+            action="approve_service_launch_and_portfolio",
+            requested_by=self.name,
+            notes=f"New {rec.maturity_label} service ready for user approval: ${recommended_price:.2f}",
+        )
+        return {"approval_id": approval_id, "portfolio_id": portfolio_id, **launch_proposal}
+
+    def rollback_skill(self, skill_id: str, target_version: str) -> SkillRecord:
+        """Restore a previously recorded version of a skill from skill_versions."""
+        versions = self.ctx.db.list_skill_versions(skill_id)
+        match = next((v for v in versions if v["version"] == target_version), None)
+        if not match:
+            raise ValueError(f"Version '{target_version}' not found for skill '{skill_id}'.")
+        rec = self.ctx.db.get_skill(skill_id)
+        if not rec:
+            raise ValueError(f"Skill '{skill_id}' not found.")
+
+        target_path = Path(match["module_path"])
+        if not target_path.exists():
+            raise FileNotFoundError(f"Saved module file missing at {target_path}")
+
+        rec.version = target_version
+        rec.module_path = str(target_path)
+        rec.validation_status = "untested"
+        rec.production_approval_status = "pending_validation"
+        rec.maturity_level = SkillMaturityLevel.BASIC_IMPLEMENTATION.value
+        rec.maturity_label = SKILL_MATURITY_LABELS[2]
+        self.ctx.db.upsert_skill(rec, changelog=f"Rolled back to v{target_version} (re-validation required)")
+        self.ctx.db.log_audit(self.name, "skill_rolled_back", "skill", skill_id, {"target_version": target_version})
+        return rec
+
+    def analyze_past_projects_for_improvements(self) -> dict[str, Any]:
+        """Analyze past projects, QA issues, and jobs to recommend TDD skill improvements."""
+        projects = self.ctx.db.list_projects()
+        qa_issues: list[str] = []
+        repeated_categories: dict[str, int] = {}
+        for p in projects:
+            repeated_categories[p.project_type] = repeated_categories.get(p.project_type, 0) + 1
+            if p.id is not None:
+                qa = self.ctx.db.get_latest_qa_report(p.id)
+                if qa and qa.issues:
+                    qa_issues.extend(qa.issues)
+
+        return {
+            "projects_analyzed": len(projects),
+            "frequent_project_types": repeated_categories,
+            "common_qa_issues": qa_issues[:10],
+            "recommended_tdd_actions": (
+                ["Add missing-value normalization defaults", "Expand duplicate key checks"]
+                if qa_issues
+                else ["All inspected projects passed cleanly; continue expanding adjacent service categories."]
+            ),
+        }
+
     def handle_task(self, task: AgentTask) -> AgentMessage:
         input_data = task.input_data
+        if task.action == "prepare_service_launch":
+            launch = self.generate_service_launch_assets(str(input_data["skill_id"]))
+            return self.reply(
+                task,
+                message_type="approval_request",
+                payload={"success": True, **launch, "message": f"Service launch queued for approval (#{launch['approval_id']})."},
+            )
+        if task.action == "rollback_skill":
+            rec = self.rollback_skill(str(input_data["skill_id"]), str(input_data["target_version"]))
+            return self.reply(task, payload={"success": True, "skill_id": rec.skill_id, "version": rec.version})
+        if task.action == "analyze_improvements":
+            analysis = self.analyze_past_projects_for_improvements()
+            return self.reply(task, payload={"success": True, **analysis})
+
         category = str(input_data.get("category", "")).strip()
         if not category:
             gaps = self.ctx.db.list_skill_gaps(status="recommended")
             if not gaps:
-                return self.reply(
-                    task,
-                    payload={"success": False, "error": "No category specified and no recommended skill gaps."},
-                )
+                return self.reply(task, payload={"success": False, "error": "No category or recommended skill gaps."})
             category = gaps[0].category
 
         rec = self.build_skill(
@@ -392,12 +563,13 @@ class SkillBuilderAgent(BaseAgent):
                 "category": rec.category,
                 "version": rec.version,
                 "module_path": rec.module_path,
+                "maturity_level": rec.maturity_level,
+                "maturity_label": rec.maturity_label,
                 "validation_status": rec.validation_status,
                 "production_approval_status": rec.production_approval_status,
                 "message": (
-                    f"Built skill '{rec.skill_id}' v{rec.version} ({rec.category}) with tests and docs; "
-                    "awaiting SkillValidatorAgent verification before production approval."
+                    f"Built '{rec.skill_id}' v{rec.version} ({rec.maturity_label}) with 5 practice tasks & pytest suite; "
+                    "awaiting SkillValidatorAgent verification."
                 ),
             },
         )
-

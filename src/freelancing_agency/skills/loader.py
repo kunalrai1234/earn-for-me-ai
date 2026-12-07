@@ -41,10 +41,10 @@ class SkillLoader:
         rec = self.db.get_skill(skill_id)
         if rec is None:
             raise SkillNotApprovedError(f"Skill '{skill_id}' not found in skills_registry.")
-        if rec.validation_status != "passed" or rec.production_approval_status != "approved":
+        if rec.validation_status != "passed" or rec.production_approval_status != "approved" or rec.maturity_level < 4:
             raise SkillNotApprovedError(
-                f"Skill '{skill_id}' is not approved for production "
-                f"(validation={rec.validation_status}, approval={rec.production_approval_status})."
+                f"Skill '{skill_id}' is not production-ready Level 4/5 "
+                f"(level={rec.maturity_level}, validation={rec.validation_status}, approval={rec.production_approval_status})."
             )
         mod_path = Path(rec.module_path)
         if not mod_path.exists():

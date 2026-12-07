@@ -93,6 +93,14 @@ class MainManagerAgent(BaseAgent):
             "SHOW MY PROJECTS",
             "SHOW MY EARNINGS",
             "GENERATE DAILY REPORT",
+            "DISCOVER NEW SERVICES",
+            "DEVELOP NEW SKILLS",
+            "SHOW SKILL ROADMAP",
+            "SHOW SKILL PROGRESS",
+            "TEST NEW SKILLS",
+            "BUILD NEW PORTFOLIO",
+            "EXPAND SERVICE CATEGORIES",
+            "GENERATE SKILL DEVELOPMENT REPORT",
         }
         if cleaned in exact_commands:
             return cleaned
@@ -109,7 +117,15 @@ class MainManagerAgent(BaseAgent):
             (("pause", "hold on", "take a break"), "PAUSE"),
             (("resume", "continue", "unpause"), "RESUME"),
             (("start earning", "begin earning", "start freelancing", "start working"), "START EARNING"),
+            (("skill development report", "skill report"), "GENERATE SKILL DEVELOPMENT REPORT"),
             (("daily report", "generate report", "activity report"), "GENERATE DAILY REPORT"),
+            (("discover new services", "new services", "service discovery"), "DISCOVER NEW SERVICES"),
+            (("expand service categories", "expand services", "new categories"), "EXPAND SERVICE CATEGORIES"),
+            (("develop new skills", "develop skills", "train new skills"), "DEVELOP NEW SKILLS"),
+            (("show skill roadmap", "skill roadmap", "roadmap"), "SHOW SKILL ROADMAP"),
+            (("show skill progress", "skill progress", "skill maturity"), "SHOW SKILL PROGRESS"),
+            (("test new skills", "test skills", "validate skills"), "TEST NEW SKILLS"),
+            (("build new portfolio", "expand portfolio"), "BUILD NEW PORTFOLIO"),
             (("show my earnings", "earnings", "income", "revenue", "money"), "SHOW MY EARNINGS"),
             (("show my proposals", "proposals", "bids", "applications"), "SHOW MY PROPOSALS"),
             (("show my projects", "active projects", "completed projects", "projects"), "SHOW MY PROJECTS"),
@@ -256,6 +272,104 @@ class MainManagerAgent(BaseAgent):
             rep = self.generate_daily_report(run_id, {})
             return {"command": cmd, "summary": rep.summary, "report_markdown": rep.report_markdown}
 
+        if cmd == "DISCOVER NEW SERVICES":
+            _, d_msg = self.router.dispatch(
+                run_id=run_id,
+                assigned_agent="SkillDiscoveryAgent",
+                action="discover_new_services",
+                input_data={
+                    "categories": kwargs.get("categories") or [],
+                    "custom_opportunities": kwargs.get("custom_opportunities") or [],
+                },
+                expected_output="Evaluated service opportunities across 9 factors",
+            )
+            return {"command": cmd, **d_msg.payload}
+
+        if cmd == "DEVELOP NEW SKILLS":
+            if not kwargs.get("force") and self.has_urgent_client_work():
+                return {
+                    "command": cmd,
+                    "deferred": True,
+                    "reason": "Priority 1/2 urgent client work or deadline pending; skill development deferred to idle time.",
+                }
+            return {
+                "command": cmd,
+                **self.learn_skills(
+                    run_id,
+                    categories=kwargs.get("categories"),
+                    max_skills=int(kwargs.get("max_skills", 2)),
+                    prepare_launch=True,
+                ),
+            }
+
+        if cmd == "SHOW SKILL ROADMAP":
+            opps = [o.model_dump() for o in self.ctx.db.list_service_opportunities()]
+            gaps = [g.model_dump() for g in self.ctx.db.list_skill_gaps(status="recommended")]
+            return {"command": cmd, "service_opportunities": opps, "recommended_gaps": gaps}
+
+        if cmd == "SHOW SKILL PROGRESS":
+            all_skills = [s.model_dump() for s in self.ctx.db.list_skills(approved_only=False)]
+            return {
+                "command": cmd,
+                "total_skills": len(all_skills),
+                "production_ready_count": sum(1 for s in all_skills if s["maturity_level"] >= 4 and s["validation_status"] == "passed"),
+                "skills": all_skills,
+            }
+
+        if cmd == "TEST NEW SKILLS":
+            target_id = kwargs.get("skill_id")
+            candidates = (
+                [self.ctx.db.get_skill(str(target_id))]
+                if target_id
+                else [s for s in self.ctx.db.list_skills(approved_only=False) if s.validation_status != "passed"]
+            )
+            results: list[dict[str, Any]] = []
+            for sk in candidates:
+                if sk is None:
+                    continue
+                _, v_msg = self.router.dispatch(
+                    run_id=run_id,
+                    assigned_agent="SkillValidatorAgent",
+                    action="validate_skill",
+                    input_data={"skill_id": sk.skill_id},
+                    expected_output="Maturity level classification and benchmark report",
+                )
+                results.append(v_msg.payload)
+            return {"command": cmd, "tested_count": len(results), "results": results}
+
+        if cmd == "BUILD NEW PORTFOLIO":
+            approved_skills = self.ctx.db.list_skills(approved_only=True)
+            launches: list[dict[str, Any]] = []
+            for sk in approved_skills:
+                if not sk.service_launch_proposal:
+                    _, l_msg = self.router.dispatch(
+                        run_id=run_id,
+                        assigned_agent="SkillBuilderAgent",
+                        action="prepare_service_launch",
+                        input_data={"skill_id": sk.skill_id},
+                        expected_output="DEMO PROJECT portfolio sample & service launch proposal pending approval",
+                    )
+                    launches.append(l_msg.payload)
+            return {"command": cmd, "generated_demos": len(launches), "launches": launches}
+
+        if cmd == "EXPAND SERVICE CATEGORIES":
+            _, d_msg = self.router.dispatch(
+                run_id=run_id,
+                assigned_agent="SkillDiscoveryAgent",
+                action="expand_service_categories",
+                input_data={"custom_opportunities": kwargs.get("custom_opportunities") or []},
+                expected_output="Expanded service opportunity catalog",
+            )
+            learn_out = (
+                self.learn_skills(run_id, max_skills=int(kwargs.get("max_skills", 1)), prepare_launch=True)
+                if not self.has_urgent_client_work()
+                else {"deferred": True}
+            )
+            return {"command": cmd, "discovery": d_msg.payload, "skill_development": learn_out}
+
+        if cmd == "GENERATE SKILL DEVELOPMENT REPORT":
+            return {"command": cmd, **self.generate_skill_development_report()}
+
         raise ValueError(f"Unhandled command: {cmd}")
 
     def health_check(self) -> dict[str, Any]:
@@ -280,6 +394,100 @@ class MainManagerAgent(BaseAgent):
             "spend": spend,
         }
 
+    def has_urgent_client_work(self) -> bool:
+        """Priority 1 & 2 check: awarded projects or pending client responses prevent idle skill building."""
+        active_client_work = [
+            p
+            for p in self.ctx.db.list_projects()
+            if p.contract_approved and p.status in ("awarded_approved", "in_progress", "qa_failed_correction_requested")
+        ]
+        pending_client_msgs = [
+            m for m in self.ctx.db.list_client_messages() if m["approval_status"] == "pending" and m["requires_reply"]
+        ]
+        return bool(active_client_work or pending_client_msgs)
+
+    def run_priority_cycle(self, run_id: str) -> dict[str, Any]:
+        """Execute highest-priority work first across Priorities 1-6 without interrupting client work."""
+        if self.is_paused():
+            return {"status": "paused", "executed_priority": None}
+
+        # Priority 1: Existing awarded client projects
+        for proj in self.ctx.db.list_projects():
+            if proj.id is not None and proj.contract_approved and proj.status in ("awarded_approved", "in_progress") and proj.input_files:
+                res = self.execute_project_with_qa_loop(run_id, proj.id)
+                return {"executed_priority": 1, "category": "client_work", "project_id": proj.id, "result": res}
+
+        # Priority 2: Client deadlines & pending client communication
+        pending_msgs = [m for m in self.ctx.db.list_client_messages() if m["approval_status"] == "pending"]
+        if pending_msgs:
+            return {
+                "executed_priority": 2,
+                "category": "client_deadlines_and_comms",
+                "pending_client_replies": len(pending_msgs),
+            }
+
+        # Priority 3: Job discovery & approved proposals
+        shortlisted = self.ctx.db.list_verified_jobs(shortlisted_only=True)
+        if not shortlisted:
+            find_res = self.execute_command("FIND JOBS")
+            return {"executed_priority": 3, "category": "job_discovery", "result": find_res}
+
+        # Priority 4: Quality improvements on past projects
+        qa_failed = [p for p in self.ctx.db.list_projects() if p.status == "qa_failed_correction_requested"]
+        if qa_failed and qa_failed[0].id is not None:
+            res = self.execute_project_with_qa_loop(run_id, qa_failed[0].id)
+            return {"executed_priority": 4, "category": "quality_improvement", "project_id": qa_failed[0].id, "result": res}
+
+        # Priority 5: Independent skill development (only during idle time & within API budget)
+        spend = self.cost_controller.get_spend_status()
+        if spend["within_budget"]:
+            learn_res = self.learn_skills(run_id, max_skills=1, prepare_launch=True)
+            if learn_res["approved_count"] > 0:
+                return {"executed_priority": 5, "category": "skill_development", "result": learn_res}
+
+        # Priority 6: Portfolio expansion
+        port_res = self.execute_command("BUILD NEW PORTFOLIO")
+        return {"executed_priority": 6, "category": "portfolio_expansion", "result": port_res}
+
+    def generate_skill_development_report(self) -> dict[str, Any]:
+        """Generate comprehensive Section 9 Skill Development Report."""
+        opps = self.ctx.db.list_service_opportunities()
+        all_skills = self.ctx.db.list_skills(approved_only=False)
+        gaps = self.ctx.db.list_skill_gaps(status="recommended")
+        portfolio = self.ctx.db.list_portfolio_projects()
+
+        in_dev = [s for s in all_skills if s.validation_status == "untested"]
+        validated = [s for s in all_skills if s.validation_status == "passed" and s.maturity_level >= 4]
+        rejected = [s for s in all_skills if s.validation_status == "failed" or s.production_approval_status == "rejected"]
+        practice_completed = sum(s.practice_tasks_completed for s in all_skills)
+        est_learning_hours = round(sum(o.learning_time_hours for o in opps if o.status != "validated"), 1)
+        earning_potential_total = round(sum(o.potential_project_budget_usd for o in opps if o.status != "validated"), 2)
+
+        report_md = (
+            "# Skill Development & Service Expansion Report\n"
+            f"- **New Services Discovered**: {len(opps)}\n"
+            f"- **Skills Currently Developing**: {len(in_dev)}\n"
+            f"- **Skills Successfully Validated (Level 4/5)**: {len(validated)}\n"
+            f"- **Skills Rejected**: {len(rejected)}\n"
+            f"- **Practice Tasks Completed**: {practice_completed}\n"
+            f"- **Estimated Remaining Learning Time**: {est_learning_hours} hours\n"
+            f"- **Demo Portfolio Projects Generated**: {len(portfolio)}\n"
+            f"- **New Earning Potential Identified**: ${earning_potential_total:,.2f} avg project value sum\n"
+            f"- **Top Recommended Next Skill**: {gaps[0].skill_name if gaps else 'None'}\n"
+        )
+        return {
+            "new_services_discovered": [o.model_dump() for o in opps],
+            "skills_in_development": [s.skill_id for s in in_dev],
+            "skills_validated": [f"{s.skill_id} ({s.maturity_label})" for s in validated],
+            "skills_rejected": [s.skill_id for s in rejected],
+            "practice_projects_completed": practice_completed,
+            "estimated_learning_time_hours": est_learning_hours,
+            "portfolio_projects_generated": len(portfolio),
+            "new_earning_opportunities_usd": earning_potential_total,
+            "recommended_next_skills": [g.model_dump() for g in gaps[:5]],
+            "report_markdown": report_md,
+        }
+
     def learn_skills(
         self,
         run_id: str,
@@ -287,6 +495,7 @@ class MainManagerAgent(BaseAgent):
         categories: list[str] | None = None,
         max_skills: int = 2,
         missing_category: str = "",
+        prepare_launch: bool = True,
     ) -> dict[str, Any]:
         self.cost_controller.assert_within_budget(essential=False)
         _, disc_msg = self.router.dispatch(
@@ -337,6 +546,14 @@ class MainManagerAgent(BaseAgent):
                 last_val_payload = val_msg.payload
                 if val_msg.payload.get("success"):
                     approved = True
+                    if prepare_launch:
+                        self.router.dispatch(
+                            run_id=run_id,
+                            assigned_agent="SkillBuilderAgent",
+                            action="prepare_service_launch",
+                            input_data={"skill_id": build_msg.payload["skill_id"]},
+                            expected_output="Demo portfolio & service launch approval request",
+                        )
                     break
                 feedback = str(val_msg.payload.get("improvement_feedback", "Fix failing tests"))
 
