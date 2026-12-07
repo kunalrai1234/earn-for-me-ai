@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -14,6 +15,7 @@ from .schemas import (
     ApprovalStatus,
     ApprovedAccount,
     ClientMessage,
+    ControlPlaneLease,
     CostEntry,
     DailyReport,
     JobPosting,
@@ -31,6 +33,7 @@ from .schemas import (
     Transaction,
     UserProfile,
     WorkerCheckpoint,
+    WorkerRegistration,
     utc_now_iso,
 )
 from ..security import (
@@ -39,6 +42,10 @@ from ..security import (
     UnconfirmedActionError,
     assert_no_plaintext_secrets,
 )
+
+
+class ControlPlaneConflictError(RuntimeError):
+    """Raised when a competing manager tries to claim an active Control Plane lease."""
 
 
 SCHEMA_SQL = """
@@ -529,6 +536,88 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     entity_type TEXT NOT NULL,
     entity_id TEXT NOT NULL DEFAULT '',
     details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+-- Master Spec Section 4 & 12 Authoritative Control Plane & Shared Entities
+CREATE TABLE IF NOT EXISTS control_plane_lease (
+    lock_name TEXT PRIMARY KEY,
+    leader_id TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL DEFAULT 1,
+    heartbeat_at TEXT NOT NULL,
+    lease_expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workers (
+    worker_id TEXT PRIMARY KEY,
+    worker_name TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    arch TEXT NOT NULL DEFAULT 'x86_64',
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'idle',
+    active_task_id TEXT NOT NULL DEFAULT '',
+    last_heartbeat TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    registered_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_leases (
+    lease_id TEXT PRIMARY KEY,
+    queue_id TEXT NOT NULL UNIQUE,
+    worker_id TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL DEFAULT 1,
+    acquired_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    released_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS platform_policies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform_name TEXT NOT NULL UNIQUE,
+    source_url TEXT NOT NULL DEFAULT '',
+    automation_permitted INTEGER NOT NULL DEFAULT 0,
+    tos_summary TEXT NOT NULL DEFAULT '',
+    last_verified_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_status (
+    agent_name TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'standby',
+    active_task_id TEXT NOT NULL DEFAULT '',
+    last_run_at TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS ai_providers (
+    provider_id TEXT PRIMARY KEY,
+    provider_name TEXT NOT NULL,
+    base_url TEXT NOT NULL DEFAULT '',
+    is_free_tier INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    priority_rank INTEGER NOT NULL DEFAULT 100,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_id TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+    latency_ms REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    delivery_status TEXT NOT NULL DEFAULT 'sent',
     created_at TEXT NOT NULL
 );
 """
@@ -2375,4 +2464,247 @@ class DatabaseManager:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM task_history ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Central Control Plane Lease, Workers, Agent Status & Backup (Phase 1)
+    # ------------------------------------------------------------------
+    def claim_control_plane_lease(
+        self,
+        leader_id: str,
+        environment: str,
+        *,
+        lease_seconds: int = 60,
+        lock_name: str = "primary_control_plane",
+    ) -> ControlPlaneLease:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        expires_iso = (now_dt + timedelta(seconds=lease_seconds)).isoformat()
+        with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM control_plane_lease WHERE lock_name = ?", (lock_name,)
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    """
+                    INSERT INTO control_plane_lease (
+                        lock_name, leader_id, environment, fencing_token, heartbeat_at, lease_expires_at
+                    ) VALUES (?, ?, ?, 1, ?, ?)
+                    """,
+                    (lock_name, leader_id, environment, now_iso, expires_iso),
+                )
+                return ControlPlaneLease(
+                    lock_name=lock_name,
+                    leader_id=leader_id,
+                    environment=environment,
+                    fencing_token=1,
+                    heartbeat_at=now_iso,
+                    lease_expires_at=expires_iso,
+                )
+
+            existing_leader = str(row["leader_id"])
+            is_expired = (not existing_leader) or (str(row["lease_expires_at"]) <= now_iso)
+            if existing_leader and existing_leader != leader_id and not is_expired:
+                raise ControlPlaneConflictError(
+                    f"Control Plane lease '{lock_name}' actively held by '{existing_leader}' until {row['lease_expires_at']}."
+                )
+
+            new_token = int(row["fencing_token"]) + (1 if existing_leader != leader_id or is_expired else 0)
+            conn.execute(
+                """
+                UPDATE control_plane_lease
+                SET leader_id = ?, environment = ?, fencing_token = ?, heartbeat_at = ?, lease_expires_at = ?
+                WHERE lock_name = ?
+                """,
+                (leader_id, environment, new_token, now_iso, expires_iso, lock_name),
+            )
+            return ControlPlaneLease(
+                lock_name=lock_name,
+                leader_id=leader_id,
+                environment=environment,
+                fencing_token=new_token,
+                heartbeat_at=now_iso,
+                lease_expires_at=expires_iso,
+            )
+
+    def get_control_plane_lease(self, lock_name: str = "primary_control_plane") -> ControlPlaneLease | None:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM control_plane_lease WHERE lock_name = ?", (lock_name,)
+            ).fetchone()
+            if not r or not str(r["leader_id"]):
+                return None
+            return ControlPlaneLease(
+                lock_name=str(r["lock_name"]),
+                leader_id=str(r["leader_id"]),
+                environment=str(r["environment"]),
+                fencing_token=int(r["fencing_token"]),
+                heartbeat_at=str(r["heartbeat_at"]),
+                lease_expires_at=str(r["lease_expires_at"]),
+            )
+
+    def release_control_plane_lease(
+        self, leader_id: str, fencing_token: int, *, lock_name: str = "primary_control_plane"
+    ) -> bool:
+        # Preserve row & monotonic fencing_token across releases by expiring lease and clearing owner.
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE control_plane_lease
+                SET leader_id = '', lease_expires_at = '1970-01-01T00:00:00+00:00'
+                WHERE lock_name = ? AND leader_id = ? AND fencing_token = ?
+                """,
+                (lock_name, leader_id, fencing_token),
+            )
+            return cur.rowcount > 0
+
+    def validate_fencing_token(
+        self, leader_id: str, fencing_token: int, *, lock_name: str = "primary_control_plane"
+    ) -> bool:
+        now_iso = utc_now_iso()
+        with self.connect() as conn:
+            r = conn.execute(
+                """
+                SELECT leader_id, fencing_token, lease_expires_at
+                FROM control_plane_lease WHERE lock_name = ?
+                """,
+                (lock_name,),
+            ).fetchone()
+            if not r:
+                return False
+            return (
+                str(r["leader_id"]) == leader_id
+                and int(r["fencing_token"]) == fencing_token
+                and str(r["lease_expires_at"]) > now_iso
+            )
+
+    def register_worker(self, worker: WorkerRegistration) -> WorkerRegistration:
+        now_iso = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO workers (
+                    worker_id, worker_name, environment, arch, capabilities_json,
+                    status, active_task_id, last_heartbeat, fencing_token, metadata_json, registered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(worker_id) DO UPDATE SET
+                    worker_name = excluded.worker_name,
+                    environment = excluded.environment,
+                    arch = excluded.arch,
+                    capabilities_json = excluded.capabilities_json,
+                    status = excluded.status,
+                    active_task_id = excluded.active_task_id,
+                    last_heartbeat = excluded.last_heartbeat,
+                    fencing_token = excluded.fencing_token,
+                    metadata_json = excluded.metadata_json
+                """,
+                (
+                    worker.worker_id,
+                    worker.worker_name,
+                    worker.environment,
+                    worker.arch,
+                    json.dumps(worker.capabilities),
+                    worker.status,
+                    worker.active_task_id,
+                    now_iso,
+                    worker.fencing_token,
+                    json.dumps(worker.metadata),
+                    worker.registered_at or now_iso,
+                ),
+            )
+        worker.last_heartbeat = now_iso
+        return worker
+
+    def heartbeat_worker(self, worker_id: str, *, status: str = "idle", active_task_id: str = "") -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE workers SET status = ?, active_task_id = ?, last_heartbeat = ?
+                WHERE worker_id = ? AND status != 'disabled'
+                """,
+                (status, active_task_id, utc_now_iso(), worker_id),
+            )
+            return cur.rowcount > 0
+
+    def set_worker_status(self, worker_id: str, status: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE workers SET status = ?, last_heartbeat = ? WHERE worker_id = ?",
+                (status, utc_now_iso(), worker_id),
+            )
+
+    def list_workers(self, environment: str | None = None) -> list[WorkerRegistration]:
+        with self.connect() as conn:
+            if environment:
+                rows = conn.execute(
+                    "SELECT * FROM workers WHERE environment = ? ORDER BY registered_at ASC", (environment,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM workers ORDER BY registered_at ASC").fetchall()
+            return [
+                WorkerRegistration(
+                    worker_id=str(r["worker_id"]),
+                    worker_name=str(r["worker_name"]),
+                    environment=str(r["environment"]),
+                    arch=str(r["arch"]),
+                    capabilities=json.loads(r["capabilities_json"]),
+                    status=str(r["status"]),
+                    active_task_id=str(r["active_task_id"]),
+                    last_heartbeat=str(r["last_heartbeat"]),
+                    fencing_token=int(r["fencing_token"]),
+                    metadata=json.loads(r["metadata_json"]),
+                    registered_at=str(r["registered_at"]),
+                )
+                for r in rows
+            ]
+
+    def upsert_agent_status(
+        self, agent_name: str, status: str, *, active_task_id: str = "", metadata: dict[str, Any] | None = None
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_status (agent_name, status, active_task_id, last_run_at, metadata_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(agent_name) DO UPDATE SET
+                    status = excluded.status,
+                    active_task_id = excluded.active_task_id,
+                    last_run_at = excluded.last_run_at,
+                    metadata_json = excluded.metadata_json
+                """,
+                (agent_name, status, active_task_id, utc_now_iso(), json.dumps(metadata or {})),
+            )
+
+    def list_agent_statuses(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM agent_status ORDER BY agent_name ASC").fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["metadata"] = json.loads(d.pop("metadata_json", "{}"))
+                out.append(d)
+            return out
+
+    def backup_database(self, destination_path: Path) -> Path:
+        """Create a consistent backup copy of the active database."""
+        dest = Path(destination_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not self.is_postgres:
+            src_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            dst_conn = sqlite3.connect(str(dest))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+            self.log_audit("DatabaseManager", "database_backup_created", "database", str(dest))
+            return dest
+        # PostgreSQL logical snapshot export
+        snapshot = {
+            "tables": self.list_tables(),
+            "exported_at": utc_now_iso(),
+        }
+        dest.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        return dest
 

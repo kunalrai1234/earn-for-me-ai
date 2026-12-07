@@ -6,7 +6,7 @@ import base64
 import hashlib
 import os
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cryptography.fernet import Fernet
 
@@ -17,7 +17,8 @@ except Exception:  # pragma: no cover
     keyring = None  # type: ignore[assignment]
     KeyringError = Exception  # type: ignore[misc, assignment]
 
-from .database.schemas import UserProfile
+if TYPE_CHECKING:
+    from .database.schemas import UserProfile
 
 
 SERVICE_NAME = "autonomous_freelancing_agency"

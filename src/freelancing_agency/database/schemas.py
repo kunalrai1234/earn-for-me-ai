@@ -393,3 +393,34 @@ class CostEntry(BaseModel):
     estimated_cost_usd: float = 0.0
     details: dict[str, Any] = Field(default_factory=dict)
     recorded_at: str = Field(default_factory=utc_now_iso)
+
+
+class ControlPlaneLease(BaseModel):
+    lock_name: str = "primary_control_plane"
+    leader_id: str
+    environment: str = "windows_local"
+    fencing_token: int = 1
+    heartbeat_at: str = Field(default_factory=utc_now_iso)
+    lease_expires_at: str = Field(default_factory=utc_now_iso)
+
+
+class WorkerRegistration(BaseModel):
+    worker_id: str
+    worker_name: str
+    environment: str  # windows_local | cloud_run | oracle_free | colab
+    arch: str = "x86_64"
+    capabilities: list[str] = Field(default_factory=list)
+    status: str = "idle"  # idle | busy | paused | offline | disabled
+    active_task_id: str = ""
+    last_heartbeat: str = Field(default_factory=utc_now_iso)
+    fencing_token: int = 0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    registered_at: str = Field(default_factory=utc_now_iso)
+
+
+class AgentStatusSnapshot(BaseModel):
+    agent_name: str
+    status: str = "standby"
+    active_task_id: str = ""
+    last_run_at: str = Field(default_factory=utc_now_iso)
+    metadata: dict[str, Any] = Field(default_factory=dict)

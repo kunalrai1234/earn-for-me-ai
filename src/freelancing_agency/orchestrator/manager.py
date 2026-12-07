@@ -21,6 +21,7 @@ from ..cost_control import CostController
 from ..database.schemas import AgentMessage, AgentTask, DailyReport
 from ..integrations.browser import BrowserAutomationAdapter
 from .agent_registry import AgentRegistry
+from .control_plane import ControlPlane
 from .task_router import TaskRouter
 
 
@@ -39,6 +40,7 @@ class MainManagerAgent(BaseAgent):
         self.router = TaskRouter(ctx, self.registry)
         # Keep `.bus` alias for seamless compatibility
         self.bus = self.router
+        self.control_plane = ControlPlane(ctx.config, ctx.db)
 
         for agent in (
             self,
@@ -103,6 +105,8 @@ class MainManagerAgent(BaseAgent):
             "EXPAND SERVICE CATEGORIES",
             "GENERATE SKILL DEVELOPMENT REPORT",
             "COMPLETE PENDING PROJECTS",
+            "SWITCH EXECUTION MODE",
+            "EMERGENCY STOP",
         }
         if cleaned in exact_commands:
             return cleaned
@@ -115,6 +119,8 @@ class MainManagerAgent(BaseAgent):
 
         low = cleaned.lower()
         rules: list[tuple[tuple[str, ...], str]] = [
+            (("emergency stop", "kill switch", "panic stop"), "EMERGENCY STOP"),
+            (("switch execution mode", "execution mode", "switch mode"), "SWITCH EXECUTION MODE"),
             (("stop all operations", "stop earning", "stop operations", "shut down", "stop agency", "band karo", "sab band"), "STOP EARNING"),
             (("pause", "hold on", "take a break", "ruko", "rok do"), "PAUSE"),
             (("resume", "continue", "unpause", "wapas chalu", "phir se shuru"), "RESUME"),
@@ -371,6 +377,20 @@ class MainManagerAgent(BaseAgent):
         if cmd == "GENERATE SKILL DEVELOPMENT REPORT":
             return {"command": cmd, **self.generate_skill_development_report()}
 
+        if cmd == "EMERGENCY STOP":
+            return {"command": cmd, **self.control_plane.emergency_stop(reason=str(kwargs.get("reason", "Manual emergency stop")))}
+
+        if cmd == "SWITCH EXECUTION MODE":
+            target_mode = kwargs.get("mode")
+            if not target_mode:
+                upper_raw = raw_command.upper()
+                for candidate in ("LOCAL_ONLY", "CLOUD_ONLY", "HYBRID", "FREE_FIRST", "MANUAL"):
+                    if candidate in upper_raw or candidate.replace("_", " ") in upper_raw:
+                        target_mode = candidate
+                        break
+            target_mode = target_mode or self.control_plane.get_execution_mode()
+            return {"command": cmd, **self.control_plane.set_execution_mode(str(target_mode))}
+
         if cmd == "COMPLETE PENDING PROJECTS":
             executed: list[dict[str, Any]] = []
             for proj in self.ctx.db.list_projects():
@@ -441,6 +461,7 @@ class MainManagerAgent(BaseAgent):
             "paused": self.is_paused(),
             "within_budget": spend["within_budget"],
             "spend": spend,
+            "control_plane": self.control_plane.get_status_overview(),
         }
 
     def has_urgent_client_work(self) -> bool:

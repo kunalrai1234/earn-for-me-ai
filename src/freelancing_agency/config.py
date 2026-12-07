@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 import os
+import socket
+from enum import Enum
 from pathlib import Path
 from pydantic import BaseModel, Field
+
+
+class ExecutionMode(str, Enum):
+    LOCAL_ONLY = "LOCAL_ONLY"
+    CLOUD_ONLY = "CLOUD_ONLY"
+    HYBRID = "HYBRID"
+    FREE_FIRST = "FREE_FIRST"
+    MANUAL = "MANUAL"
 
 
 def get_project_root() -> Path:
@@ -82,8 +92,17 @@ class AgencyConfig(BaseModel):
     gcs_bucket_name: str = ""
     cloud_worker_url: str = "http://127.0.0.1:8080"
     cloud_poll_interval_seconds: float = 5.0
-    scheduled_discovery_interval_seconds: float = 3600.0
+    scheduled_discovery_interval_seconds: float = 1800.0
     task_lease_seconds: int = 120
+
+    # Hybrid Control Plane, Execution Modes & OmniRoute Defaults
+    execution_mode: str = ExecutionMode.FREE_FIRST.value
+    control_plane_id: str = "primary_control_plane"
+    control_plane_role: str = "primary"  # primary | worker
+    worker_environment: str = "windows_local"  # windows_local | cloud_run | oracle_free | colab
+    omniroute_base_url: str = "http://localhost:20128/v1"
+    free_first_budget_target_inr: float = 0.0
+    require_approval_for_paid_resources: bool = True
     telegram_allowed_user_ids: list[str] = Field(default_factory=list)
     smtp_host: str = ""
     smtp_port: int = 587
@@ -139,4 +158,12 @@ class AgencyConfig(BaseModel):
             low_cost_mode=os.environ.get("AGENCY_LOW_COST_MODE", "true").lower() == "true",
             max_daily_spend_usd=float(os.environ.get("AGENCY_MAX_DAILY_SPEND_USD", "2.0")),
             max_monthly_spend_usd=float(os.environ.get("AGENCY_MAX_MONTHLY_SPEND_USD", "25.0")),
+            execution_mode=os.environ.get("AGENCY_EXECUTION_MODE", ExecutionMode.FREE_FIRST.value),
+            control_plane_id=os.environ.get("AGENCY_CONTROL_PLANE_ID", f"cp_{socket.gethostname()}"),
+            control_plane_role=os.environ.get("AGENCY_CONTROL_PLANE_ROLE", "primary"),
+            worker_environment=os.environ.get("AGENCY_WORKER_ENV", "windows_local"),
+            scheduled_discovery_interval_seconds=float(
+                os.environ.get("AGENCY_DISCOVERY_INTERVAL_SECONDS", "1800.0")
+            ),
+            omniroute_base_url=os.environ.get("OMNIROUTE_BASE_URL", "http://localhost:20128/v1"),
         )
