@@ -9,7 +9,7 @@ Yeh guide aapko bina coding ya Antigravity khole apni **Local Autonomous AI Free
 1. Project folder mein **`setup.bat`** par double-click karein.
 2. Yeh script automatically:
    - Python `.venv` environment check/create karegi,
-   - Zaroori packages (`streamlit`, `apscheduler`, `pystray`, `keyring`, `openpyxl`, `pypdf`, etc.) install karegi,
+   - Zaroori packages (`streamlit`, `apscheduler`, `pystray`, `keyring`, `openpyxl`, `pymupdf`, etc.) install karegi,
    - Local SQLite database (`data/agency.db`) aur folders taiyaar karegi,
    - Aapke Windows Desktop par **`AI Freelancing Agency`** shortcut banayegi.
 3. Setup poora hone ke baad aapko baar-baar Antigravity ya terminal kholne ki zaroorat nahi hai.
