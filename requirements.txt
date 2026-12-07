@@ -11,4 +11,6 @@ uvicorn>=0.30.0
 cryptography>=42.0.0
 pillow>=10.0.0
 requests>=2.31.0
+apscheduler>=3.10.0
+pystray>=0.19.5
 pytest>=8.0.0

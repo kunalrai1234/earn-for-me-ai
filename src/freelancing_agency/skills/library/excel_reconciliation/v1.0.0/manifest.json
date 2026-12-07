@@ -1,0 +1,19 @@
+{
+  "skill_id": "excel_reconciliation",
+  "skill_name": "Excel Multi-Sheet KPI & Reconciliation Automation",
+  "category": "excel_automation",
+  "version": "1.0.0",
+  "dependencies": [
+    "pandas",
+    "openpyxl"
+  ],
+  "sample_file": "practice_inputs/task_1.json",
+  "practice_files": [
+    "practice_inputs/task_1.json",
+    "practice_inputs/task_2.json",
+    "practice_inputs/task_3.json",
+    "practice_inputs/task_4.json",
+    "practice_inputs/task_5.json"
+  ],
+  "test_file": "test_skill.py"
+}

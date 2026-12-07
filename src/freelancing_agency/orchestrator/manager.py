@@ -77,8 +77,9 @@ class MainManagerAgent(BaseAgent):
 
     @staticmethod
     def parse_command(raw_input: str) -> str:
-        """Map exact or natural-language user input to one of the 13 supported Manager commands."""
-        cleaned = re.sub(r"\s+", " ", (raw_input or "").strip().upper())
+        """Map Hindi, Hinglish, or English natural-language input to canonical Manager commands."""
+        stripped = re.sub(r"[.!?।,]+$", "", (raw_input or "").strip())
+        cleaned = re.sub(r"\s+", " ", stripped.upper())
         exact_commands = {
             "START EARNING",
             "STOP EARNING",
@@ -101,6 +102,7 @@ class MainManagerAgent(BaseAgent):
             "BUILD NEW PORTFOLIO",
             "EXPAND SERVICE CATEGORIES",
             "GENERATE SKILL DEVELOPMENT REPORT",
+            "COMPLETE PENDING PROJECTS",
         }
         if cleaned in exact_commands:
             return cleaned
@@ -113,39 +115,46 @@ class MainManagerAgent(BaseAgent):
 
         low = cleaned.lower()
         rules: list[tuple[tuple[str, ...], str]] = [
-            (("stop earning", "stop operations", "shut down", "stop agency"), "STOP EARNING"),
-            (("pause", "hold on", "take a break"), "PAUSE"),
-            (("resume", "continue", "unpause"), "RESUME"),
-            (("start earning", "begin earning", "start freelancing", "start working"), "START EARNING"),
+            (("stop all operations", "stop earning", "stop operations", "shut down", "stop agency", "band karo", "sab band"), "STOP EARNING"),
+            (("pause", "hold on", "take a break", "ruko", "rok do"), "PAUSE"),
+            (("resume", "continue", "unpause", "wapas chalu", "phir se shuru"), "RESUME"),
+            (("start earning", "begin earning", "start freelancing", "start working", "kamai shuru", "chalu karo"), "START EARNING"),
+            (("complete pending projects", "pending projects complete", "projects complete karo", "finish pending projects"), "COMPLETE PENDING PROJECTS"),
             (("skill development report", "skill report"), "GENERATE SKILL DEVELOPMENT REPORT"),
-            (("daily report", "generate report", "activity report"), "GENERATE DAILY REPORT"),
-            (("discover new services", "new services", "service discovery"), "DISCOVER NEW SERVICES"),
+            (("daily report", "generate report", "activity report", "aaj ki report"), "GENERATE DAILY REPORT"),
+            (("discover new services", "new services", "service discovery", "nayi services"), "DISCOVER NEW SERVICES"),
             (("expand service categories", "expand services", "new categories"), "EXPAND SERVICE CATEGORIES"),
-            (("develop new skills", "develop skills", "train new skills"), "DEVELOP NEW SKILLS"),
+            (("develop new skills", "develop skills", "train new skills", "naya skill develop", "skill develop karo"), "DEVELOP NEW SKILLS"),
             (("show skill roadmap", "skill roadmap", "roadmap"), "SHOW SKILL ROADMAP"),
             (("show skill progress", "skill progress", "skill maturity"), "SHOW SKILL PROGRESS"),
             (("test new skills", "test skills", "validate skills"), "TEST NEW SKILLS"),
-            (("build new portfolio", "expand portfolio"), "BUILD NEW PORTFOLIO"),
-            (("show my earnings", "earnings", "income", "revenue", "money"), "SHOW MY EARNINGS"),
+            (("build new portfolio", "expand portfolio", "portfolio ke liye examples", "portfolio examples"), "BUILD NEW PORTFOLIO"),
+            (("show my earnings", "earnings", "income", "revenue", "money", "kamai"), "SHOW MY EARNINGS"),
             (("show my proposals", "proposals", "bids", "applications"), "SHOW MY PROPOSALS"),
             (("show my projects", "active projects", "completed projects", "projects"), "SHOW MY PROJECTS"),
             (("show my jobs", "list jobs", "my jobs"), "SHOW MY JOBS"),
-            (("find jobs", "search jobs", "discover jobs", "hunt jobs"), "FIND JOBS"),
-            (("update my profile", "update profile", "improve profile", "profile"), "UPDATE MY PROFILE"),
+            (("find jobs", "search jobs", "discover jobs", "hunt jobs", "jobs dhundo", "kaam dhundo"), "FIND JOBS"),
+            (("update my profile", "update profile", "improve profile", "profiles update", "profile update"), "UPDATE MY PROFILE"),
             (("build my portfolio", "portfolio", "sample projects", "demo work"), "BUILD MY PORTFOLIO"),
-            (("learn new skills", "learn skills", "skill gap", "train skills"), "LEARN NEW SKILLS"),
+            (("learn new skills", "learn skills", "skill gap", "train skills", "naye skills"), "LEARN NEW SKILLS"),
         ]
         for keywords, canonical in rules:
             if any(kw in low for kw in keywords):
                 return canonical
 
-        # Flexible multi-word intent fallback for natural phrasing like "find me excel jobs"
-        if ("find" in low or "search" in low or "discover" in low) and "job" in low:
+        # Flexible multi-word Hindi/Hinglish/English intent fallback
+        if ("find" in low or "search" in low or "discover" in low or "dhund" in low or "khoj" in low) and "job" in low:
             return "FIND JOBS"
-        if ("show" in low or "view" in low or "list" in low) and "job" in low:
+        if ("show" in low or "view" in low or "list" in low or "dikha" in low) and "job" in low:
             return "SHOW MY JOBS"
-        if "learn" in low and "skill" in low:
-            return "LEARN NEW SKILLS"
+        if ("update" in low or "improve" in low) and "profile" in low:
+            return "UPDATE MY PROFILE"
+        if ("complete" in low or "finish" in low or "execute" in low) and "project" in low:
+            return "COMPLETE PENDING PROJECTS"
+        if ("develop" in low or "learn" in low or "sikh" in low) and "skill" in low:
+            return "DEVELOP NEW SKILLS"
+        if "portfolio" in low:
+            return "BUILD NEW PORTFOLIO"
         if "report" in low:
             return "GENERATE DAILY REPORT"
         raise ValueError(f"Unrecognized MainManagerAgent command: '{raw_input}'")
@@ -214,18 +223,7 @@ class MainManagerAgent(BaseAgent):
             return {"command": cmd, **a_msg.payload}
 
         if cmd == "BUILD MY PORTFOLIO":
-            approval_id = self.request_approval(
-                entity_type="portfolio",
-                entity_id=run_id,
-                action="build_demo_portfolio",
-                notes="Queued for Portfolio Builder (Phase 5) approval.",
-            )
-            return {
-                "command": cmd,
-                "approval_id": approval_id,
-                "status": "awaiting_approval",
-                "message": "Portfolio sample generation queued for approval (Phase 5 module).",
-            }
+            return {"command": cmd, **self._create_local_demo_portfolio_sample(run_id)}
 
         if cmd == "LEARN NEW SKILLS":
             return {
@@ -350,6 +348,9 @@ class MainManagerAgent(BaseAgent):
                         expected_output="DEMO PROJECT portfolio sample & service launch proposal pending approval",
                     )
                     launches.append(l_msg.payload)
+            if not launches:
+                demo = self._create_local_demo_portfolio_sample(run_id)
+                return {"command": cmd, "generated_demos": 1, "launches": [demo], **demo}
             return {"command": cmd, "generated_demos": len(launches), "launches": launches}
 
         if cmd == "EXPAND SERVICE CATEGORIES":
@@ -370,7 +371,55 @@ class MainManagerAgent(BaseAgent):
         if cmd == "GENERATE SKILL DEVELOPMENT REPORT":
             return {"command": cmd, **self.generate_skill_development_report()}
 
+        if cmd == "COMPLETE PENDING PROJECTS":
+            executed: list[dict[str, Any]] = []
+            for proj in self.ctx.db.list_projects():
+                if proj.id is not None and proj.contract_approved and proj.status in ("awarded_approved", "in_progress", "qa_failed_correction_requested") and proj.input_files:
+                    res = self.execute_project_with_qa_loop(run_id, proj.id)
+                    executed.append({"project_id": proj.id, **res})
+            return {
+                "command": cmd,
+                "executed_count": len(executed),
+                "projects": executed,
+                "message": f"Processed {len(executed)} pending contract-approved project(s).",
+            }
+
         raise ValueError(f"Unhandled command: {cmd}")
+
+    def _create_local_demo_portfolio_sample(self, run_id: str) -> dict[str, Any]:
+        """Generate an honest local DEMO PROJECT portfolio sample gated behind approval."""
+        sample_dir = self.ctx.config.deliverables_dir / "portfolio_samples" / run_id
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        readme_file = sample_dir / "DEMO_PROJECT_README.md"
+        readme_file.write_text(
+            "# DEMO PROJECT - Local Portfolio Sample\n\n"
+            "Prepared locally using agency automation tools.\n"
+            "Disclosed honestly as a demonstration sample (not a paid external client engagement).\n",
+            encoding="utf-8",
+        )
+        portfolio_id = self.ctx.db.save_portfolio_project(
+            category="excel_automation",
+            title="Excel & Data Automation Showcase (DEMO PROJECT)",
+            description="Local demonstration portfolio sample prepared for user review prior to publishing.",
+            tools_used=["python", "openpyxl", "pandas"],
+            output_dir=str(sample_dir),
+            platform_variant="general",
+            label="DEMO PROJECT",
+            approval_status="pending",
+        )
+        approval_id = self.request_approval(
+            entity_type="portfolio",
+            entity_id=str(portfolio_id),
+            action="build_demo_portfolio",
+            notes="Local DEMO PROJECT sample prepared; awaiting approval before external publishing.",
+        )
+        return {
+            "approval_id": approval_id,
+            "portfolio_id": portfolio_id,
+            "output_dir": str(sample_dir),
+            "status": "awaiting_approval",
+            "message": "Local DEMO PROJECT portfolio sample created and queued for approval before publishing.",
+        }
 
     def health_check(self) -> dict[str, Any]:
         """Verify database, Firestore shared state, registered 11 agents, and budget health."""

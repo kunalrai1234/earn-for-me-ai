@@ -1,0 +1,14 @@
+{
+  "skill_id": "python_csv_automation",
+  "skill_name": "Reusable Python Batch File & CSV Automation",
+  "category": "python_automation",
+  "version": "1.0.0",
+  "learning_steps": [
+    "1. Research domain requirements and target deliverables",
+    "2. Check SkillRegistry for existing approved capability",
+    "3. Define edge-case handling & validation rules",
+    "4. Study official library docs (Pandas/OpenPyXL/PyMuPDF/Pillow)",
+    "5. Implement reusable Python module and 5 practice datasets"
+  ],
+  "improvement_feedback": ""
+}
