@@ -190,3 +190,63 @@ def test_shared_state_firestore_logging_redaction_and_health_checks(ctx: AgentCo
     body = resp.json()
     assert body["status"] == "ok"
     assert body["agent_count"] == 11
+
+
+def test_part6_sqlite_tables_and_all_13_manager_commands(ctx: AgentContext) -> None:
+    required_17_tables = {
+        "user_profile",
+        "platform_accounts",
+        "platforms",
+        "jobs",
+        "proposals",
+        "client_messages",
+        "portfolio_projects",
+        "skills",
+        "skill_versions",
+        "skill_tests",
+        "projects",
+        "deliverables",
+        "earnings",
+        "expenses",
+        "approvals",
+        "task_history",
+        "audit_logs",
+    }
+    present_tables = set(ctx.db.list_tables())
+    assert required_17_tables.issubset(present_tables)
+
+    mgr = MainManagerAgent(ctx)
+    # Natural-language command routing
+    assert mgr.parse_command("please find me excel jobs") == "FIND JOBS"
+    assert mgr.parse_command("show my earnings so far") == "SHOW MY EARNINGS"
+    assert mgr.parse_command("hold on and pause") == "PAUSE"
+
+    AccountManagementAgent(ctx).ensure_profile(
+        {
+            "full_name": "Alex Rivera",
+            "headline": "Excel Specialist",
+            "bio": "Excel and Pandas",
+            "skills": ["Excel", "Pandas", "OpenPyXL"],
+            "verified_real_identity": True,
+        }
+    )
+
+    assert mgr.execute_command("START EARNING", include_sandbox_samples=True)["command"] == "START EARNING"
+    assert mgr.get_agency_status() == "running"
+    assert mgr.execute_command("PAUSE")["status"] == "paused"
+    assert mgr.execute_command("RESUME")["status"] == "running"
+    assert mgr.execute_command("FIND JOBS", include_sandbox_samples=True)["command"] == "FIND JOBS"
+    assert mgr.execute_command("UPDATE MY PROFILE")["profile_configured"] is True
+    portfolio_res = mgr.execute_command("BUILD MY PORTFOLIO")
+    assert portfolio_res["status"] == "awaiting_approval"
+    mgr.resolve_approval(int(portfolio_res["approval_id"]), approved=True, notes="Approved demo build")
+    assert len(ctx.db.list_approvals(status="approved")) == 1
+
+    assert mgr.execute_command("LEARN NEW SKILLS", categories=["data_analysis"], max_skills=1)["approved_count"] == 1
+    assert len(mgr.execute_command("SHOW MY JOBS")["shortlisted"]) >= 2
+    assert len(mgr.execute_command("SHOW MY PROPOSALS")["pending_approval"]) >= 2
+    assert mgr.execute_command("SHOW MY PROJECTS")["command"] == "SHOW MY PROJECTS"
+    assert mgr.execute_command("SHOW MY EARNINGS")["summary"]["net_earnings_usd"] == 0.0
+    assert "Daily Freelancing Agency Report" in mgr.execute_command("GENERATE DAILY REPORT")["report_markdown"]
+    assert mgr.execute_command("STOP EARNING")["status"] == "stopped"
+    assert len(ctx.db.list_task_history()) >= 5

@@ -372,6 +372,137 @@ CREATE TABLE IF NOT EXISTS encrypted_tokens (
     ciphertext TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Part 6 Local Agency Standard Tables
+CREATE TABLE IF NOT EXISTS platform_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform_id INTEGER NOT NULL REFERENCES platforms(id) ON DELETE CASCADE,
+    platform_name TEXT NOT NULL,
+    account_handle TEXT NOT NULL,
+    profile_url TEXT NOT NULL DEFAULT '',
+    auth_mode TEXT NOT NULL DEFAULT 'manual_browser_session',
+    session_profile_dir TEXT NOT NULL DEFAULT '',
+    auth_status TEXT NOT NULL DEFAULT 'manual_handoff_required',
+    profile_completed INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    last_verified_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(platform_id, account_handle)
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT 'DEMO PROJECT',
+    is_demo_sample INTEGER NOT NULL DEFAULT 1,
+    description TEXT NOT NULL DEFAULT '',
+    tools_used_json TEXT NOT NULL DEFAULT '[]',
+    output_dir TEXT NOT NULL DEFAULT '',
+    platform_variant TEXT NOT NULL DEFAULT 'general',
+    approval_status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skills (
+    skill_id TEXT PRIMARY KEY,
+    skill_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    active_version TEXT NOT NULL DEFAULT '1.0.0',
+    status TEXT NOT NULL DEFAULT 'untested',
+    approved_for_production INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skill_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    module_path TEXT NOT NULL,
+    changelog TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(skill_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS skill_tests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    passed INTEGER NOT NULL,
+    accuracy_score REAL NOT NULL DEFAULT 0.0,
+    execution_ms REAL NOT NULL DEFAULT 0.0,
+    report_json TEXT NOT NULL DEFAULT '{}',
+    tested_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deliverables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    file_type TEXT NOT NULL DEFAULT 'xlsx',
+    qa_passed INTEGER NOT NULL DEFAULT 0,
+    approval_status TEXT NOT NULL DEFAULT 'pending',
+    submitted_ref TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS earnings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    platform_id INTEGER REFERENCES platforms(id) ON DELETE SET NULL,
+    gross_amount_usd REAL NOT NULL,
+    platform_fee_usd REAL NOT NULL DEFAULT 0.0,
+    net_amount_usd REAL NOT NULL DEFAULT 0.0,
+    platform_confirmation_id TEXT,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    category TEXT NOT NULL DEFAULT 'operations',
+    amount_usd REAL NOT NULL,
+    description TEXT NOT NULL,
+    receipt_ref TEXT NOT NULL DEFAULT '',
+    recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_by TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    requested_at TEXT NOT NULL,
+    decided_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS task_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    error_info TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -621,13 +752,22 @@ class DatabaseManager:
     ) -> int:
         payload = details or {}
         assert_no_plaintext_secrets(payload)
+        now = utc_now_iso()
+        serialized = json.dumps(payload)
         with self.connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO audit_log (actor, event_type, entity_type, entity_id, details_json, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (actor, event_type, entity_type, str(entity_id), json.dumps(payload), utc_now_iso()),
+                (actor, event_type, entity_type, str(entity_id), serialized, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_logs (actor, event_type, entity_type, entity_id, details_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (actor, event_type, entity_type, str(entity_id), serialized, now),
             )
             return int(cur.lastrowid)
 
@@ -1897,4 +2037,88 @@ class DatabaseManager:
                 "SELECT ciphertext FROM encrypted_tokens WHERE token_name = ?", (token_name,)
             ).fetchone()
             return str(r["ciphertext"]) if r else None
+
+    # ------------------------------------------------------------------
+    # Approvals, Task History & Schema Inspection
+    # ------------------------------------------------------------------
+    def list_tables(self) -> list[str]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            ).fetchall()
+            return [str(r["name"]) for r in rows]
+
+    def create_approval(
+        self,
+        *,
+        entity_type: str,
+        entity_id: str | int,
+        action: str,
+        requested_by: str,
+        notes: str = "",
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO approvals (entity_type, entity_id, action, requested_by, status, notes, requested_at)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (entity_type, str(entity_id), action, requested_by, notes, utc_now_iso()),
+            )
+            return int(cur.lastrowid)
+
+    def resolve_approval(
+        self,
+        approval_id: int,
+        *,
+        approved: bool,
+        decided_by: str = "human_owner",
+        notes: str = "",
+    ) -> None:
+        status = "approved" if approved else "rejected"
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE approvals SET status = ?, decided_by = ?, notes = ?, decided_at = ?
+                WHERE id = ?
+                """,
+                (status, decided_by, notes, utc_now_iso(), approval_id),
+            )
+        self.log_audit(decided_by, f"approval_{status}", "approval", approval_id, {"notes": notes})
+
+    def list_approvals(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM approvals WHERE status = ? ORDER BY id DESC", (status,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM approvals ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def record_task_history(
+        self,
+        *,
+        task_id: str,
+        run_id: str,
+        agent_name: str,
+        action: str,
+        status: str,
+        summary: str = "",
+        error_info: str = "",
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO task_history (task_id, run_id, agent_name, action, status, summary, error_info, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (task_id, run_id, agent_name, action, status, summary[:400], error_info[:400], utc_now_iso()),
+            )
+            return int(cur.lastrowid)
+
+    def list_task_history(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM task_history ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
 

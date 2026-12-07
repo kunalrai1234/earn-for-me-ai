@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -56,6 +57,206 @@ class MainManagerAgent(BaseAgent):
 
     def is_paused(self) -> bool:
         return self.ctx.db.get_system_state("paused", "false") == "true"
+
+    def get_agency_status(self) -> str:
+        return self.ctx.db.get_system_state("agency_status", "idle") or "idle"
+
+    def request_approval(
+        self, *, entity_type: str, entity_id: str | int, action: str, notes: str = ""
+    ) -> int:
+        return self.ctx.db.create_approval(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            action=action,
+            requested_by=self.name,
+            notes=notes,
+        )
+
+    def resolve_approval(self, approval_id: int, *, approved: bool, notes: str = "") -> None:
+        self.ctx.db.resolve_approval(approval_id, approved=approved, decided_by="human_owner", notes=notes)
+
+    @staticmethod
+    def parse_command(raw_input: str) -> str:
+        """Map exact or natural-language user input to one of the 13 supported Manager commands."""
+        cleaned = re.sub(r"\s+", " ", (raw_input or "").strip().upper())
+        exact_commands = {
+            "START EARNING",
+            "STOP EARNING",
+            "PAUSE",
+            "RESUME",
+            "FIND JOBS",
+            "UPDATE MY PROFILE",
+            "BUILD MY PORTFOLIO",
+            "LEARN NEW SKILLS",
+            "SHOW MY JOBS",
+            "SHOW MY PROPOSALS",
+            "SHOW MY PROJECTS",
+            "SHOW MY EARNINGS",
+            "GENERATE DAILY REPORT",
+        }
+        if cleaned in exact_commands:
+            return cleaned
+        if cleaned in ("START", "START FREELANCING"):
+            return "START EARNING"
+        if cleaned in ("STOP", "HALT"):
+            return "STOP EARNING"
+        if cleaned == "LEARN":
+            return "LEARN NEW SKILLS"
+
+        low = cleaned.lower()
+        rules: list[tuple[tuple[str, ...], str]] = [
+            (("stop earning", "stop operations", "shut down", "stop agency"), "STOP EARNING"),
+            (("pause", "hold on", "take a break"), "PAUSE"),
+            (("resume", "continue", "unpause"), "RESUME"),
+            (("start earning", "begin earning", "start freelancing", "start working"), "START EARNING"),
+            (("daily report", "generate report", "activity report"), "GENERATE DAILY REPORT"),
+            (("show my earnings", "earnings", "income", "revenue", "money"), "SHOW MY EARNINGS"),
+            (("show my proposals", "proposals", "bids", "applications"), "SHOW MY PROPOSALS"),
+            (("show my projects", "active projects", "completed projects", "projects"), "SHOW MY PROJECTS"),
+            (("show my jobs", "list jobs", "my jobs"), "SHOW MY JOBS"),
+            (("find jobs", "search jobs", "discover jobs", "hunt jobs"), "FIND JOBS"),
+            (("update my profile", "update profile", "improve profile", "profile"), "UPDATE MY PROFILE"),
+            (("build my portfolio", "portfolio", "sample projects", "demo work"), "BUILD MY PORTFOLIO"),
+            (("learn new skills", "learn skills", "skill gap", "train skills"), "LEARN NEW SKILLS"),
+        ]
+        for keywords, canonical in rules:
+            if any(kw in low for kw in keywords):
+                return canonical
+
+        # Flexible multi-word intent fallback for natural phrasing like "find me excel jobs"
+        if ("find" in low or "search" in low or "discover" in low) and "job" in low:
+            return "FIND JOBS"
+        if ("show" in low or "view" in low or "list" in low) and "job" in low:
+            return "SHOW MY JOBS"
+        if "learn" in low and "skill" in low:
+            return "LEARN NEW SKILLS"
+        if "report" in low:
+            return "GENERATE DAILY REPORT"
+        raise ValueError(f"Unrecognized MainManagerAgent command: '{raw_input}'")
+
+    def execute_command(self, raw_command: str, **kwargs: Any) -> dict[str, Any]:
+        """Execute any of the 13 supported natural-language or exact Main Manager commands."""
+        cmd = self.parse_command(raw_command)
+        run_id = self.ctx.run_id or f"cmd_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+
+        if cmd == "START EARNING":
+            self.ctx.db.set_system_state("paused", "false")
+            self.ctx.db.set_system_state("agency_status", "running")
+            return {"command": cmd, **self.start_earning(**kwargs)}
+
+        if cmd == "STOP EARNING":
+            self.ctx.db.set_system_state("paused", "true")
+            self.ctx.db.set_system_state("agency_status", "stopped")
+            self.ctx.db.log_audit(self.name, "agency_stopped", "system", details={"run_id": run_id})
+            return {"command": cmd, "status": "stopped", "message": "Stopped earning operations safely."}
+
+        if cmd == "PAUSE":
+            self.ctx.db.set_system_state("paused", "true")
+            self.ctx.db.set_system_state("agency_status", "paused")
+            self.ctx.db.log_audit(self.name, "agency_paused", "system", details={"run_id": run_id})
+            return {"command": cmd, "status": "paused", "message": "Paused agency operations."}
+
+        if cmd == "RESUME":
+            self.ctx.db.set_system_state("paused", "false")
+            self.ctx.db.set_system_state("agency_status", "running")
+            self.ctx.db.log_audit(self.name, "agency_resumed", "system", details={"run_id": run_id})
+            return {"command": cmd, "status": "running", "message": "Resumed agency operations."}
+
+        if cmd == "FIND JOBS":
+            _, h_msg = self.router.dispatch(
+                run_id=run_id,
+                assigned_agent="JobHunterAgent",
+                action="hunt_platforms_and_jobs",
+                input_data={
+                    "job_feeds": kwargs.get("job_feeds", []),
+                    "custom_platforms": kwargs.get("custom_platforms", []),
+                    "include_sandbox_samples": bool(kwargs.get("include_sandbox_samples", False)),
+                },
+                expected_output="Discovered platforms and deduplicated jobs",
+            )
+            _, v_msg = self.router.dispatch(
+                run_id=run_id,
+                assigned_agent="PlatformVerifierAgent",
+                action="verify_platforms_and_jobs",
+                input_data={},
+                expected_output="Verified platforms, scam checks, and shortlisted jobs",
+            )
+            return {"command": cmd, "job_hunter": h_msg.payload, "platform_verifier": v_msg.payload}
+
+        if cmd == "UPDATE MY PROFILE":
+            _, a_msg = self.router.dispatch(
+                run_id=run_id,
+                assigned_agent="AccountManagementAgent",
+                action="audit_and_update_profile",
+                input_data={
+                    "profile_data": kwargs.get("profile_data"),
+                    "accounts_to_register": kwargs.get("accounts_to_register", []),
+                    "check_sessions": False,
+                },
+                expected_output="Truthful profile readiness and account status",
+            )
+            return {"command": cmd, **a_msg.payload}
+
+        if cmd == "BUILD MY PORTFOLIO":
+            approval_id = self.request_approval(
+                entity_type="portfolio",
+                entity_id=run_id,
+                action="build_demo_portfolio",
+                notes="Queued for Portfolio Builder (Phase 5) approval.",
+            )
+            return {
+                "command": cmd,
+                "approval_id": approval_id,
+                "status": "awaiting_approval",
+                "message": "Portfolio sample generation queued for approval (Phase 5 module).",
+            }
+
+        if cmd == "LEARN NEW SKILLS":
+            return {
+                "command": cmd,
+                **self.learn_skills(
+                    run_id,
+                    categories=kwargs.get("categories"),
+                    max_skills=int(kwargs.get("max_skills", 2)),
+                ),
+            }
+
+        if cmd == "SHOW MY JOBS":
+            return {
+                "command": cmd,
+                "shortlisted": self.ctx.db.list_verified_jobs(shortlisted_only=True),
+                "verified": self.ctx.db.list_verified_jobs(shortlisted_only=False),
+                "all_jobs_count": len(self.ctx.db.list_jobs()),
+            }
+
+        if cmd == "SHOW MY PROPOSALS":
+            return {
+                "command": cmd,
+                "pending_approval": self.ctx.db.list_proposals(approval_status="pending"),
+                "approved": self.ctx.db.list_proposals(approval_status="approved"),
+                "submitted": self.ctx.db.list_proposals(status="submitted"),
+            }
+
+        if cmd == "SHOW MY PROJECTS":
+            projects = self.ctx.db.list_projects()
+            return {
+                "command": cmd,
+                "active": [p.model_dump() for p in projects if p.status != "completed"],
+                "completed": [p.model_dump() for p in projects if p.status == "completed"],
+            }
+
+        if cmd == "SHOW MY EARNINGS":
+            return {
+                "command": cmd,
+                "summary": self.ctx.db.get_financial_summary(),
+                "transactions": self.ctx.db.list_transactions(),
+            }
+
+        if cmd == "GENERATE DAILY REPORT":
+            rep = self.generate_daily_report(run_id, {})
+            return {"command": cmd, "summary": rep.summary, "report_markdown": rep.report_markdown}
+
+        raise ValueError(f"Unhandled command: {cmd}")
 
     def health_check(self) -> dict[str, Any]:
         """Verify database, Firestore shared state, registered 11 agents, and budget health."""
@@ -388,8 +589,11 @@ class MainManagerAgent(BaseAgent):
         return summary
 
     def handle_task(self, task: AgentTask) -> AgentMessage:
-        cmd = str(task.input_data.get("command", task.action)).strip().upper()
-        if cmd in ("START EARNING", "START_EARNING", "START", "START FREELANCING"):
+        raw_cmd = str(task.input_data.get("command", task.action)).strip()
+        canonical = self.parse_command(raw_cmd)
+        if canonical == "START EARNING":
+            self.ctx.db.set_system_state("paused", "false")
+            self.ctx.db.set_system_state("agency_status", "running")
             summary = self.start_earning(
                 job_feeds=task.input_data.get("job_feeds"),
                 custom_platforms=task.input_data.get("custom_platforms"),
@@ -410,14 +614,8 @@ class MainManagerAgent(BaseAgent):
                     ),
                 },
             )
-        if cmd == "LEARN_SKILLS":
-            learn_res = self.learn_skills(
-                task.run_id,
-                categories=task.input_data.get("categories"),
-                max_skills=int(task.input_data.get("max_skills", 2)),
-            )
-            return self.reply(task, recipient="User", payload={"success": True, **learn_res})
-        raise ValueError(f"Unsupported MainManagerAgent command: {cmd}")
+        result = self.execute_command(raw_cmd, **task.input_data)
+        return self.reply(task, recipient="User", payload={"success": True, **result})
 
 
 OrchestratorManager = MainManagerAgent

@@ -57,23 +57,6 @@ def main(argv: list[str] | None = None) -> int:
     ctx = build_context(cfg)
 
     upper = joined_cmd.upper()
-    if upper in ("START EARNING", "START", "START FREELANCING"):
-        job_feeds = None
-        if args.feed_file and args.feed_file.exists():
-            raw = json.loads(args.feed_file.read_text(encoding="utf-8"))
-            job_feeds = raw if isinstance(raw, list) else raw.get("jobs", [])
-        summary = MainManagerAgent(ctx).start_earning(
-            job_feeds=job_feeds,
-            include_sandbox_samples=args.sandbox_samples,
-        )
-        print(json.dumps(summary, indent=2))
-        return 0
-
-    if upper == "LEARN":
-        res = MainManagerAgent(ctx).learn_skills(ctx.run_id, max_skills=2)
-        print(json.dumps(res, indent=2))
-        return 0
-
     if upper == "SERVE":  # pragma: no cover
         from .api.app import main as serve_main
 
@@ -91,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if joined_cmd.lower() == "status":
         summary = {
+            "agency_status": ctx.db.get_system_state("agency_status", "idle"),
             "platforms": len(ctx.db.list_platforms()),
             "verified_jobs": len(ctx.db.list_verified_jobs(shortlisted_only=False)),
             "shortlisted_jobs": len(ctx.db.list_verified_jobs(shortlisted_only=True)),
@@ -103,8 +87,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, indent=2))
         return 0
 
-    print(f"Unknown command: {joined_cmd}", file=sys.stderr)
-    return 2
+    try:
+        job_feeds = None
+        if args.feed_file and args.feed_file.exists():
+            raw = json.loads(args.feed_file.read_text(encoding="utf-8"))
+            job_feeds = raw if isinstance(raw, list) else raw.get("jobs", [])
+        result = MainManagerAgent(ctx).execute_command(
+            joined_cmd,
+            job_feeds=job_feeds,
+            include_sandbox_samples=args.sandbox_samples,
+        )
+        print(json.dumps(result, indent=2))
+        return 0
+    except ValueError:
+        print(f"Unknown command: {joined_cmd}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

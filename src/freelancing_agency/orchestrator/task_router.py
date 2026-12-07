@@ -99,6 +99,15 @@ class TaskRouter:
                     attempt=attempt,
                 )
                 self.ctx.db.record_agent_message(reply_msg)
+                self.ctx.db.record_task_history(
+                    task_id=task.task_id,
+                    run_id=run_id,
+                    agent_name=assigned_agent,
+                    action=action,
+                    status=task.status,
+                    summary=str(reply_msg.payload.get("message", "")),
+                    error_info=task.error_info,
+                )
                 return task, reply_msg
 
             except Exception as exc:
@@ -134,6 +143,15 @@ class TaskRouter:
                     payload={"success": False, "error": err_str},
                 )
                 self.ctx.db.record_agent_message(fail_msg)
+                self.ctx.db.record_task_history(
+                    task_id=task.task_id,
+                    run_id=run_id,
+                    agent_name=assigned_agent,
+                    action=action,
+                    status=task.status,
+                    summary="Task failed",
+                    error_info=err_str,
+                )
                 return task, fail_msg
 
         raise RuntimeError("Unexpected retry loop termination")
