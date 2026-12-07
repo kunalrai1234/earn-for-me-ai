@@ -1,0 +1,12 @@
+# Cloud Scheduler jobs for 24/7 autonomous agency operations
+jobs:
+  - name: hourly-job-discovery
+    schedule: "0 * * * *"
+    timeZone: "UTC"
+    httpTarget:
+      uri: "https://CLOUD_RUN_URL/api/status"
+      httpMethod: "GET"
+  - name: daily-skill-training
+    schedule: "0 2 * * *"
+    timeZone: "UTC"
+    description: "Trigger daily skill gap discovery & benchmark validation"

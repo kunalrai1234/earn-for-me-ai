@@ -1,0 +1,32 @@
+# Virtual environments & Python artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local data, SQLite DBs, and authorized browser session profiles
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/browser_profiles/
+data/cloud_storage/
+data/deliverables/
+data/firestore_mirror/
+data/work_orders/
+
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+
+# Logs
+logs/
+*.log

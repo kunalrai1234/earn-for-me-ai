@@ -1,0 +1,65 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: freelancing-agency-worker
+  labels:
+    cloud.googleapis.com/location: us-central1
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "2"
+    spec:
+      serviceAccountName: freelancing-agency-sa@PROJECT_ID.iam.gserviceaccount.com
+      containerConcurrency: 10
+      timeoutSeconds: 300
+      containers:
+        - image: gcr.io/PROJECT_ID/freelancing-agency-worker:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: AGENCY_STORAGE_BACKEND
+              value: gcs
+            - name: GCS_BUCKET_NAME
+              value: PROJECT_ID-freelancing-deliverables
+            - name: AGENCY_LOW_COST_MODE
+              value: "true"
+            - name: AGENCY_MAX_DAILY_SPEND_USD
+              value: "2.0"
+            - name: AGENCY_MAX_MONTHLY_SPEND_USD
+              value: "25.0"
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gemini-api-key
+                  key: latest
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agency-postgres-url
+                  key: latest
+            - name: AGENCY_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agency-master-key
+                  key: latest
+            - name: AGENCY_LOCAL_AGENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agency-local-agent-secret
+                  key: latest
+            - name: TELEGRAM_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-bot-token
+                  key: latest
+            - name: TELEGRAM_ALLOWED_USER_IDS
+              valueFrom:
+                secretKeyRef:
+                  name: telegram-allowed-user-ids
+                  key: latest
+          resources:
+            limits:
+              cpu: "1"
+              memory: "1Gi"

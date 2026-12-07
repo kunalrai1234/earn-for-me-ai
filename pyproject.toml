@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freelancing-agency"
+version = "0.2.0"
+description = "Self-Learning Autonomous Multi-Agent Freelancing System with 24/7 Cloud Execution."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=3.2.0",
+    "pandas>=2.2.0",
+    "openpyxl>=3.1.0",
+    "PyMuPDF>=1.24.0",
+    "streamlit>=1.38.0",
+    "pydantic>=2.8.0",
+    "keyring>=25.0.0",
+    "playwright>=1.48.0",
+    "starlette>=0.46.0",
+    "uvicorn>=0.30.0",
+    "cryptography>=42.0.0",
+    "pillow>=10.0.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+cloud = [
+    "psycopg[binary]>=3.2.0",
+    "google-cloud-storage>=2.18.0",
+]
+
+[project.scripts]
+freelancing-agency = "freelancing_agency.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

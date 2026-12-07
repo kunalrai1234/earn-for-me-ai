@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all public/client SDK access; only backend service account accesses Firestore
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
