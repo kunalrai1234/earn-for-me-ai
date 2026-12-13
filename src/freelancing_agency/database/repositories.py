@@ -24,6 +24,7 @@ from .schemas import (
     JobVerification,
     Milestone,
     Platform,
+    PlatformPolicy,
     Project,
     Proposal,
     QAReport,
@@ -96,6 +97,9 @@ CREATE TABLE IF NOT EXISTS platforms (
     bidding_fee_usd REAL NOT NULL DEFAULT 0.0,
     free_bid_limit_per_month INTEGER NOT NULL DEFAULT 0,
     commission_rate_pct REAL NOT NULL DEFAULT 10.0,
+    withdrawal_fee_pct REAL NOT NULL DEFAULT 0.0,
+    withdrawal_fee_flat_usd REAL NOT NULL DEFAULT 0.0,
+    regional_eligibility TEXT NOT NULL DEFAULT 'global',
     free_registration INTEGER NOT NULL DEFAULT 1,
     free_bidding INTEGER NOT NULL DEFAULT 1,
     payment_protection TEXT NOT NULL DEFAULT 'escrow',
@@ -166,6 +170,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     client_account_age_days INTEGER NOT NULL DEFAULT 0,
     url TEXT NOT NULL DEFAULT '',
     fingerprint TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    suitability_score REAL NOT NULL DEFAULT 0.0,
     status TEXT NOT NULL DEFAULT 'discovered',
     discovered_at TEXT NOT NULL,
     UNIQUE(platform_id, external_job_id)
@@ -589,6 +595,10 @@ CREATE TABLE IF NOT EXISTS platform_policies (
     platform_name TEXT NOT NULL UNIQUE,
     source_url TEXT NOT NULL DEFAULT '',
     automation_permitted INTEGER NOT NULL DEFAULT 0,
+    tos_automation_policy TEXT NOT NULL DEFAULT 'manual_session_only',
+    regional_eligibility TEXT NOT NULL DEFAULT 'global',
+    withdrawal_fee_pct REAL NOT NULL DEFAULT 0.0,
+    withdrawal_fee_flat_usd REAL NOT NULL DEFAULT 0.0,
     tos_summary TEXT NOT NULL DEFAULT '',
     last_verified_at TEXT NOT NULL
 );
@@ -743,6 +753,27 @@ class DatabaseManager:
                 job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
                 if "fingerprint" not in job_cols:
                     conn.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+                if "expires_at" not in job_cols:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN expires_at TEXT")
+                if "suitability_score" not in job_cols:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN suitability_score REAL NOT NULL DEFAULT 0.0")
+                plat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(platforms)").fetchall()}
+                for col_name, col_def in (
+                    ("withdrawal_fee_pct", "REAL NOT NULL DEFAULT 0.0"),
+                    ("withdrawal_fee_flat_usd", "REAL NOT NULL DEFAULT 0.0"),
+                    ("regional_eligibility", "TEXT NOT NULL DEFAULT 'global'"),
+                ):
+                    if col_name not in plat_cols:
+                        conn.execute(f"ALTER TABLE platforms ADD COLUMN {col_name} {col_def}")
+                pp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(platform_policies)").fetchall()}
+                for col_name, col_def in (
+                    ("tos_automation_policy", "TEXT NOT NULL DEFAULT 'manual_session_only'"),
+                    ("regional_eligibility", "TEXT NOT NULL DEFAULT 'global'"),
+                    ("withdrawal_fee_pct", "REAL NOT NULL DEFAULT 0.0"),
+                    ("withdrawal_fee_flat_usd", "REAL NOT NULL DEFAULT 0.0"),
+                ):
+                    if col_name not in pp_cols:
+                        conn.execute(f"ALTER TABLE platform_policies ADD COLUMN {col_name} {col_def}")
                 aip_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_providers)").fetchall()}
                 for col_name, col_def in (
                     ("provider_type", "TEXT NOT NULL DEFAULT 'openai_compatible'"),
@@ -983,6 +1014,7 @@ class DatabaseManager:
                     UPDATE platforms SET
                         url = ?, registration_fee_usd = ?, bidding_fee_usd = ?,
                         free_bid_limit_per_month = ?, commission_rate_pct = ?,
+                        withdrawal_fee_pct = ?, withdrawal_fee_flat_usd = ?, regional_eligibility = ?,
                         free_registration = ?, free_bidding = ?, payment_protection = ?,
                         trust_score = ?, legitimacy_score = ?, priority_rank = ?,
                         tos_automation_policy = ?, supports_categories_json = ?,
@@ -995,6 +1027,9 @@ class DatabaseManager:
                         platform.bidding_fee_usd,
                         platform.free_bid_limit_per_month,
                         platform.commission_rate_pct,
+                        platform.withdrawal_fee_pct,
+                        platform.withdrawal_fee_flat_usd,
+                        platform.regional_eligibility,
                         int(platform.free_registration),
                         int(platform.free_bidding),
                         platform.payment_protection,
@@ -1014,10 +1049,11 @@ class DatabaseManager:
                 """
                 INSERT INTO platforms (
                     name, url, registration_fee_usd, bidding_fee_usd, free_bid_limit_per_month,
-                    commission_rate_pct, free_registration, free_bidding, payment_protection,
+                    commission_rate_pct, withdrawal_fee_pct, withdrawal_fee_flat_usd, regional_eligibility,
+                    free_registration, free_bidding, payment_protection,
                     trust_score, legitimacy_score, priority_rank, tos_automation_policy,
                     supports_categories_json, verification_report, status, notes, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     platform.name,
@@ -1026,6 +1062,9 @@ class DatabaseManager:
                     platform.bidding_fee_usd,
                     platform.free_bid_limit_per_month,
                     platform.commission_rate_pct,
+                    platform.withdrawal_fee_pct,
+                    platform.withdrawal_fee_flat_usd,
+                    platform.regional_eligibility,
                     int(platform.free_registration),
                     int(platform.free_bidding),
                     platform.payment_protection,
@@ -1055,30 +1094,115 @@ class DatabaseManager:
                     trust_score DESC
                 """
             ).fetchall()
-            return [
-                Platform(
-                    id=r["id"],
-                    name=r["name"],
-                    url=r["url"],
-                    registration_fee_usd=r["registration_fee_usd"],
-                    bidding_fee_usd=r["bidding_fee_usd"],
-                    free_bid_limit_per_month=r["free_bid_limit_per_month"],
-                    commission_rate_pct=r["commission_rate_pct"],
-                    free_registration=bool(r["free_registration"]),
-                    free_bidding=bool(r["free_bidding"]),
-                    payment_protection=r["payment_protection"],
-                    trust_score=r["trust_score"],
-                    legitimacy_score=r["legitimacy_score"],
-                    priority_rank=r["priority_rank"],
-                    tos_automation_policy=r["tos_automation_policy"],
-                    supports_categories=json.loads(r["supports_categories_json"]),
-                    verification_report=r["verification_report"],
-                    status=r["status"],
-                    notes=r["notes"],
-                    discovered_at=r["discovered_at"],
+            out: list[Platform] = []
+            for r in rows:
+                keys = set(r.keys()) if hasattr(r, "keys") else set()
+                out.append(
+                    Platform(
+                        id=r["id"],
+                        name=r["name"],
+                        url=r["url"],
+                        registration_fee_usd=r["registration_fee_usd"],
+                        bidding_fee_usd=r["bidding_fee_usd"],
+                        free_bid_limit_per_month=r["free_bid_limit_per_month"],
+                        commission_rate_pct=r["commission_rate_pct"],
+                        withdrawal_fee_pct=float(r["withdrawal_fee_pct"]) if "withdrawal_fee_pct" in keys else 0.0,
+                        withdrawal_fee_flat_usd=float(r["withdrawal_fee_flat_usd"]) if "withdrawal_fee_flat_usd" in keys else 0.0,
+                        regional_eligibility=str(r["regional_eligibility"]) if "regional_eligibility" in keys else "global",
+                        free_registration=bool(r["free_registration"]),
+                        free_bidding=bool(r["free_bidding"]),
+                        payment_protection=r["payment_protection"],
+                        trust_score=r["trust_score"],
+                        legitimacy_score=r["legitimacy_score"],
+                        priority_rank=r["priority_rank"],
+                        tos_automation_policy=r["tos_automation_policy"],
+                        supports_categories=json.loads(r["supports_categories_json"]),
+                        verification_report=r["verification_report"],
+                        status=r["status"],
+                        notes=r["notes"],
+                        discovered_at=r["discovered_at"],
+                    )
                 )
-                for r in rows
-            ]
+            return out
+
+    def upsert_platform_policy(self, policy: PlatformPolicy) -> PlatformPolicy:
+        now_iso = policy.last_verified_at or utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO platform_policies (
+                    platform_name, source_url, automation_permitted, tos_automation_policy,
+                    regional_eligibility, withdrawal_fee_pct, withdrawal_fee_flat_usd, tos_summary, last_verified_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(platform_name) DO UPDATE SET
+                    source_url = excluded.source_url,
+                    automation_permitted = excluded.automation_permitted,
+                    tos_automation_policy = excluded.tos_automation_policy,
+                    regional_eligibility = excluded.regional_eligibility,
+                    withdrawal_fee_pct = excluded.withdrawal_fee_pct,
+                    withdrawal_fee_flat_usd = excluded.withdrawal_fee_flat_usd,
+                    tos_summary = excluded.tos_summary,
+                    last_verified_at = excluded.last_verified_at
+                """,
+                (
+                    policy.platform_name,
+                    policy.source_url,
+                    int(policy.automation_permitted and policy.tos_automation_policy == "permitted"),
+                    policy.tos_automation_policy,
+                    policy.regional_eligibility,
+                    policy.withdrawal_fee_pct,
+                    policy.withdrawal_fee_flat_usd,
+                    policy.tos_summary,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT id FROM platform_policies WHERE platform_name = ?", (policy.platform_name,)
+            ).fetchone()
+            if row:
+                policy.id = int(row["id"])
+        policy.last_verified_at = now_iso
+        return policy
+
+    def _row_to_platform_policy(self, r: sqlite3.Row) -> PlatformPolicy:
+        keys = set(r.keys()) if hasattr(r, "keys") else set()
+        return PlatformPolicy(
+            id=int(r["id"]),
+            platform_name=str(r["platform_name"]),
+            source_url=str(r["source_url"]),
+            automation_permitted=bool(r["automation_permitted"]),
+            tos_automation_policy=str(r["tos_automation_policy"]) if "tos_automation_policy" in keys else "manual_session_only",
+            regional_eligibility=str(r["regional_eligibility"]) if "regional_eligibility" in keys else "global",
+            withdrawal_fee_pct=float(r["withdrawal_fee_pct"]) if "withdrawal_fee_pct" in keys else 0.0,
+            withdrawal_fee_flat_usd=float(r["withdrawal_fee_flat_usd"]) if "withdrawal_fee_flat_usd" in keys else 0.0,
+            tos_summary=str(r["tos_summary"]),
+            last_verified_at=str(r["last_verified_at"]),
+        )
+
+    def get_platform_policy(self, platform_name: str) -> PlatformPolicy | None:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM platform_policies WHERE LOWER(platform_name) = LOWER(?)", (platform_name,)
+            ).fetchone()
+            return self._row_to_platform_policy(r) if r else None
+
+    def list_platform_policies(self) -> list[PlatformPolicy]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM platform_policies ORDER BY platform_name ASC").fetchall()
+            return [self._row_to_platform_policy(r) for r in rows]
+
+    def is_platform_automation_permitted(self, platform_name: str) -> tuple[bool, str]:
+        """Fail-closed check: disable automated actions when permission is unclear or unverified."""
+        policy = self.get_platform_policy(platform_name)
+        if policy is None:
+            return False, f"No verified policy recorded for '{platform_name}'; automated actions disabled."
+        if policy.tos_automation_policy != "permitted" or not policy.automation_permitted:
+            return (
+                False,
+                f"Automated actions disabled for '{platform_name}' (policy='{policy.tos_automation_policy}', "
+                f"source='{policy.source_url}', verified={policy.last_verified_at}).",
+            )
+        return True, f"Verified automated permission recorded at {policy.source_url}"
 
     def get_platform_by_name(self, name: str) -> Platform | None:
         for p in self.list_platforms():
@@ -1273,8 +1397,8 @@ class DatabaseManager:
                     skills_required_json, requirements_json, budget_min, budget_max, budget_type,
                     currency, deadline_days, estimated_hours, client_name, client_verified_payment,
                     client_rating, client_jobs_posted, client_hire_rate, client_account_age_days,
-                    url, fingerprint, status, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    url, fingerprint, expires_at, suitability_score, status, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job.platform_id,
@@ -1299,6 +1423,8 @@ class DatabaseManager:
                     job.client_account_age_days,
                     job.url,
                     fp,
+                    job.expires_at,
+                    job.suitability_score,
                     job.status,
                     job.discovered_at,
                 ),
@@ -1306,6 +1432,7 @@ class DatabaseManager:
             return int(cur.lastrowid), True
 
     def _row_to_job(self, r: sqlite3.Row) -> JobPosting:
+        keys = set(r.keys()) if hasattr(r, "keys") else set()
         return JobPosting(
             id=r["id"],
             platform_id=r["platform_id"],
@@ -1329,7 +1456,9 @@ class DatabaseManager:
             client_hire_rate=r["client_hire_rate"],
             client_account_age_days=r["client_account_age_days"],
             url=r["url"],
-            fingerprint=r["fingerprint"] if "fingerprint" in r.keys() else "",
+            fingerprint=r["fingerprint"] if "fingerprint" in keys else "",
+            expires_at=r["expires_at"] if "expires_at" in keys else None,
+            suitability_score=float(r["suitability_score"]) if "suitability_score" in keys else 0.0,
             status=r["status"],
             discovered_at=r["discovered_at"],
         )

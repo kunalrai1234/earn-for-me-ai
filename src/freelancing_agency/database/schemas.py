@@ -92,6 +92,9 @@ class Platform(BaseModel):
     bidding_fee_usd: float = 0.0
     free_bid_limit_per_month: int = 0
     commission_rate_pct: float = 10.0
+    withdrawal_fee_pct: float = 0.0
+    withdrawal_fee_flat_usd: float = 0.0
+    regional_eligibility: str = "global"
     free_registration: bool = True
     free_bidding: bool = True
     payment_protection: str = "escrow"
@@ -160,6 +163,8 @@ class JobPosting(BaseModel):
     client_account_age_days: int = 0
     url: str = ""
     fingerprint: str = ""
+    expires_at: str | None = None
+    suitability_score: float = 0.0
     status: str = "discovered"
     discovered_at: str = Field(default_factory=utc_now_iso)
 
@@ -453,6 +458,19 @@ class AIProviderRecord(BaseModel):
     discovered_models: list[str] = Field(default_factory=list)
     combos: list[str] = Field(default_factory=list)
     updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class PlatformPolicy(BaseModel):
+    id: int | None = None
+    platform_name: str
+    source_url: str = ""
+    automation_permitted: bool = False
+    tos_automation_policy: str = "manual_session_only"  # permitted | manual_session_only | prohibited | unclear
+    regional_eligibility: str = "global"
+    withdrawal_fee_pct: float = 0.0
+    withdrawal_fee_flat_usd: float = 0.0
+    tos_summary: str = ""
+    last_verified_at: str = Field(default_factory=utc_now_iso)
 
 
 class AIUsageRecord(BaseModel):

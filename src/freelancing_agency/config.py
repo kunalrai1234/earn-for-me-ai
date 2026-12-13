@@ -100,6 +100,7 @@ class AgencyConfig(BaseModel):
     control_plane_id: str = "primary_control_plane"
     control_plane_role: str = "primary"  # primary | worker
     worker_environment: str = "windows_local"  # windows_local | cloud_run | oracle_free | colab
+    user_region: str = "IN"
     omniroute_base_url: str = "http://localhost:20128/v1"
     free_first_budget_target_inr: float = 0.0
     require_approval_for_paid_resources: bool = True

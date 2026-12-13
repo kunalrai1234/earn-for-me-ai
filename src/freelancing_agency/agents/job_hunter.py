@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..database.schemas import AgentMessage, AgentTask, JobCategory, JobPosting, Platform
+from ..database.schemas import AgentMessage, AgentTask, JobCategory, JobPosting, Platform, utc_now_iso
 from .base import BaseAgent
 
 
@@ -239,6 +240,55 @@ def build_sandbox_sample_jobs() -> list[dict[str, Any]]:
     ]
 
 
+def is_job_expired(item: dict[str, Any], *, now: datetime | None = None) -> bool:
+    """Detect expired or closed listings from explicit timestamps, status flags, or text markers."""
+    cur_now = now or datetime.now(timezone.utc)
+    status = str(item.get("status", "")).strip().lower()
+    if status in ("expired", "closed", "filled", "cancelled"):
+        return True
+    if item.get("deadline_days") is not None and int(item["deadline_days"]) <= 0:
+        return True
+    expires_raw = item.get("expires_at")
+    if expires_raw:
+        try:
+            exp_dt = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt <= cur_now:
+                return True
+        except ValueError:
+            pass
+    text = f"{item.get('title', '')} {item.get('description', '')}".lower()
+    return any(
+        marker in text
+        for marker in ("[expired]", "applications closed", "no longer accepting proposals", "position filled")
+    )
+
+
+def compute_initial_suitability(
+    skills_required: list[str],
+    category: str,
+    title: str,
+    description: str,
+    profile_skills: set[str],
+    validated_capabilities: set[str],
+) -> float:
+    """Compute capability-weighted suitability prioritizing validated skills and user profile skills."""
+    known = {s.lower().strip().replace("_", " ") for s in (profile_skills | validated_capabilities) if s}
+    if not known:
+        return 50.0
+    req = {s.lower().strip() for s in skills_required if s}
+    text = f"{title} {description} {category.replace('_', ' ')}".lower()
+    if req:
+        matches = sum(1 for r in req if any(r in k or k in r for k in known))
+        base = (matches / len(req)) * 85.0
+    else:
+        hits = sum(1 for k in known if k in text)
+        base = min(85.0, 35.0 + hits * 15.0)
+    cat_bonus = 15.0 if category.replace("_", " ") in known or any(category.split("_")[0] in k for k in known) else 0.0
+    return round(min(100.0, base + cat_bonus), 2)
+
+
 class JobHunterAgent(BaseAgent):
     name = "JobHunterAgent"
 
@@ -259,6 +309,9 @@ class JobHunterAgent(BaseAgent):
                 bidding_fee_usd=float(raw.get("bidding_fee_usd", 0.0)),
                 free_bid_limit_per_month=int(raw.get("free_bid_limit_per_month", 0)),
                 commission_rate_pct=float(raw.get("commission_rate_pct", 10.0)),
+                withdrawal_fee_pct=float(raw.get("withdrawal_fee_pct", 0.0)),
+                withdrawal_fee_flat_usd=float(raw.get("withdrawal_fee_flat_usd", 0.0)),
+                regional_eligibility=str(raw.get("regional_eligibility", "global")),
                 free_registration=bool(raw.get("free_registration", float(raw.get("registration_fee_usd", 0.0)) == 0.0)),
                 free_bidding=bool(raw.get("free_bidding", float(raw.get("bidding_fee_usd", 0.0)) == 0.0)),
                 payment_protection=str(raw.get("payment_protection", "escrow")),
@@ -271,7 +324,16 @@ class JobHunterAgent(BaseAgent):
             plat.id = self.ctx.db.upsert_platform(plat)
             platform_records.append({"id": plat.id, "name": plat.name, "url": plat.url})
 
-        # 2. Collect jobs from provided feeds or configured job_feeds dir
+        # 2. Check ToS automation permission before any automated browser scraping source
+        automation_blocked_platforms: list[str] = []
+        if bool(input_data.get("use_browser_discovery", False)):
+            for p_rec in platform_records:
+                permitted, reason = self.ctx.db.is_platform_automation_permitted(p_rec["name"])
+                if not permitted:
+                    automation_blocked_platforms.append(p_rec["name"])
+                    self.ctx.db.log_audit(self.name, "browser_discovery_blocked_tos", "platform", p_rec["name"], {"reason": reason})
+
+        # 3. Collect jobs from provided feeds or configured job_feeds dir
         raw_jobs = list(job_feeds)
         search_dir = Path(feed_dir_raw) if feed_dir_raw else (self.ctx.config.data_dir / "job_feeds")
         if search_dir.exists():
@@ -285,16 +347,26 @@ class JobHunterAgent(BaseAgent):
         if include_sandbox and not raw_jobs:
             raw_jobs.extend(build_sandbox_sample_jobs())
 
+        profile = self.ctx.db.get_user_profile()
+        profile_skills = set(profile.skills) if profile else set()
+        validated_caps = {s.category for s in self.ctx.db.list_skills(approved_only=True)}
+        validated_caps |= {s.skill_name for s in self.ctx.db.list_skills(approved_only=True)}
+
         platforms_by_name = {p.name.lower(): p for p in self.ctx.db.list_platforms()}
         target_cats = set(self.ctx.config.target_categories)
         inserted_ids: list[int] = []
         duplicate_skipped = 0
         irrelevant_skipped = 0
+        expired_skipped = 0
         structured_jobs: list[dict[str, Any]] = []
 
         for item in raw_jobs:
             plat = platforms_by_name.get(str(item.get("platform_name", "")).lower())
             if plat is None or plat.id is None:
+                continue
+
+            if is_job_expired(item):
+                expired_skipped += 1
                 continue
 
             title = str(item["title"])
@@ -305,6 +377,9 @@ class JobHunterAgent(BaseAgent):
                 irrelevant_skipped += 1
                 continue
 
+            suitability = compute_initial_suitability(
+                skills, category, title, desc, profile_skills, validated_caps
+            )
             job = JobPosting(
                 platform_id=plat.id,
                 platform_name=plat.name,
@@ -327,14 +402,26 @@ class JobHunterAgent(BaseAgent):
                 client_hire_rate=float(item.get("client_hire_rate", 0.0)),
                 client_account_age_days=int(item.get("client_account_age_days", 0)),
                 url=str(item.get("url", "")),
+                expires_at=str(item["expires_at"]) if item.get("expires_at") else None,
+                suitability_score=suitability,
                 status="discovered",
             )
             job_id, is_new = self.ctx.db.upsert_job(job)
             if is_new:
                 inserted_ids.append(job_id)
-                structured_jobs.append({"job_id": job_id, "title": job.title, "category": job.category, "platform": plat.name})
+                structured_jobs.append(
+                    {
+                        "job_id": job_id,
+                        "title": job.title,
+                        "category": job.category,
+                        "platform": plat.name,
+                        "suitability_score": suitability,
+                    }
+                )
             else:
                 duplicate_skipped += 1
+
+        structured_jobs.sort(key=lambda j: j["suitability_score"], reverse=True)
 
         self.ctx.db.log_audit(
             self.name,
@@ -345,6 +432,7 @@ class JobHunterAgent(BaseAgent):
                 "new_jobs_saved": len(inserted_ids),
                 "duplicates_avoided": duplicate_skipped,
                 "irrelevant_skipped": irrelevant_skipped,
+                "expired_skipped": expired_skipped,
             },
         )
         return self.reply(
@@ -355,10 +443,12 @@ class JobHunterAgent(BaseAgent):
                 "new_job_ids": inserted_ids,
                 "duplicates_avoided": duplicate_skipped,
                 "irrelevant_skipped": irrelevant_skipped,
+                "expired_skipped": expired_skipped,
+                "automation_blocked_platforms": automation_blocked_platforms,
                 "structured_jobs": structured_jobs,
                 "message": (
                     f"Cataloged {len(platform_records)} platforms and saved {len(inserted_ids)} new jobs "
-                    f"(avoided {duplicate_skipped} duplicate(s))."
+                    f"(avoided {duplicate_skipped} duplicate(s), filtered {expired_skipped} expired)."
                 ),
             },
         )

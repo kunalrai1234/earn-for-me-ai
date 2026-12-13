@@ -5,7 +5,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ..database.schemas import AgentMessage, AgentTask, JobPosting, JobVerification, Platform, UserProfile
+from ..database.schemas import (
+    AgentMessage,
+    AgentTask,
+    JobPosting,
+    JobVerification,
+    Platform,
+    PlatformPolicy,
+    UserProfile,
+    utc_now_iso,
+)
 from .base import BaseAgent
 
 
@@ -41,8 +50,37 @@ SCAM_RULES: list[tuple[str, float, str]] = [
 class PlatformVerifierAgent(BaseAgent):
     name = "PlatformVerifierAgent"
 
+    def _is_region_eligible(self, eligibility: str, user_region: str) -> bool:
+        elig = (eligibility or "global").strip().upper()
+        reg = (user_region or "IN").strip().upper()
+        if elig in ("GLOBAL", "WORLDWIDE", "ALL"):
+            return True
+        if elig.startswith("EXCLUDE:"):
+            excluded = {r.strip() for r in elig.removeprefix("EXCLUDE:").split(",")}
+            return reg not in excluded
+        allowed = {r.strip() for r in elig.replace("ONLY:", "").split(",") if r.strip()}
+        return reg in allowed
+
+    def build_policy_record(self, platform: Platform) -> PlatformPolicy:
+        permitted = platform.tos_automation_policy == "permitted"
+        source_url = f"{platform.url.rstrip('/')}/terms" if platform.url else ""
+        return PlatformPolicy(
+            platform_name=platform.name,
+            source_url=source_url,
+            automation_permitted=permitted,
+            tos_automation_policy=platform.tos_automation_policy or "unclear",
+            regional_eligibility=platform.regional_eligibility,
+            withdrawal_fee_pct=platform.withdrawal_fee_pct,
+            withdrawal_fee_flat_usd=platform.withdrawal_fee_flat_usd,
+            tos_summary=platform.verification_report,
+            last_verified_at=utc_now_iso(),
+        )
+
+    def check_automation_permission(self, platform_name: str) -> tuple[bool, str]:
+        return self.ctx.db.is_platform_automation_permitted(platform_name)
+
     def verify_platform(self, platform: Platform) -> Platform:
-        """Audit platform authenticity, upfront fees, free bid limits, payment protection, and automation policy."""
+        """Audit platform authenticity, upfront fees, withdrawal charges, region, payment protection, and automation policy."""
         issues: list[str] = []
         trust = platform.legitimacy_score if platform.legitimacy_score > 0 else 70.0
 
@@ -54,6 +92,16 @@ class PlatformVerifierAgent(BaseAgent):
             platform.verification_report = (
                 f"REJECTED: Platform '{platform.name}' requires upfront registration fee "
                 f"(${platform.registration_fee_usd:.2f})."
+            )
+            return platform
+
+        if not self._is_region_eligible(platform.regional_eligibility, self.ctx.config.user_region):
+            platform.status = "rejected_region_ineligible"
+            platform.trust_score = 0.0
+            platform.priority_rank = 998
+            platform.verification_report = (
+                f"REJECTED: Platform '{platform.name}' regional eligibility "
+                f"('{platform.regional_eligibility}') excludes '{self.ctx.config.user_region}'."
             )
             return platform
 
@@ -79,6 +127,15 @@ class PlatformVerifierAgent(BaseAgent):
             trust -= 8.0
             issues.append(f"High commission deduction ({platform.commission_rate_pct:.1f}%)")
 
+        if platform.withdrawal_fee_pct > 5.0 or platform.withdrawal_fee_flat_usd > 10.0:
+            trust -= 5.0
+            issues.append(
+                f"High withdrawal charge ({platform.withdrawal_fee_pct:.1f}% + ${platform.withdrawal_fee_flat_usd:.2f})"
+            )
+
+        if platform.tos_automation_policy != "permitted":
+            issues.append(f"Automated actions disabled (ToS='{platform.tos_automation_policy}')")
+
         platform.trust_score = round(max(0.0, min(100.0, trust)), 2)
 
         # Priority rank: lower is higher priority (free reg + free bid + low commission + high trust)
@@ -97,7 +154,9 @@ class PlatformVerifierAgent(BaseAgent):
             f"Trust={platform.trust_score}/100 | FreeReg={platform.free_registration} | "
             f"FreeBid={platform.free_bidding} (limit={platform.free_bid_limit_per_month}/mo, "
             f"bid_fee=${platform.bidding_fee_usd:.2f}) | Commission={platform.commission_rate_pct:.1f}% | "
-            f"Protection={platform.payment_protection} | Policy={platform.tos_automation_policy}"
+            f"Withdrawal={platform.withdrawal_fee_pct:.1f}%+${platform.withdrawal_fee_flat_usd:.2f} | "
+            f"Region={platform.regional_eligibility} | Protection={platform.payment_protection} | "
+            f"Policy={platform.tos_automation_policy}"
             + (f" | Notes: {'; '.join(issues)}" if issues else "")
         )
         return platform
@@ -107,17 +166,19 @@ class PlatformVerifierAgent(BaseAgent):
         job: JobPosting,
         platform: Platform | None,
         profile: UserProfile | None,
+        *,
+        validated_capabilities: set[str] | None = None,
     ) -> JobVerification:
-        if platform and platform.status == "rejected_upfront_fee":
+        if platform and platform.status in ("rejected_upfront_fee", "rejected_region_ineligible"):
             return JobVerification(
                 job_id=int(job.id or 0),
                 platform_trust_score=0.0,
                 legitimacy_score=0.0,
                 scam_risk_score=100.0,
                 is_legitimate=False,
-                red_flags=["Job belongs to a rejected upfront-fee platform."],
+                red_flags=[f"Job belongs to rejected platform ({platform.status})."],
                 shortlisted=False,
-                rationale="Rejected because parent platform requires upfront payment.",
+                rationale=f"Rejected because parent platform status is '{platform.status}'.",
             )
 
         text = f"{job.title}\n{job.description}".lower()
@@ -159,13 +220,18 @@ class PlatformVerifierAgent(BaseAgent):
 
         fee_pct = platform.commission_rate_pct if platform else 10.0
         bidding_fee = platform.bidding_fee_usd if platform else 0.0
-        est_fee = round((gross_budget * (fee_pct / 100.0)) + bidding_fee, 2)
+        w_pct = platform.withdrawal_fee_pct if platform else 0.0
+        w_flat = platform.withdrawal_fee_flat_usd if platform else 0.0
+        withdrawal_est = round((gross_budget * (w_pct / 100.0)) + (w_flat if gross_budget > 0 else 0.0), 2)
+        est_fee = round((gross_budget * (fee_pct / 100.0)) + bidding_fee + withdrawal_est, 2)
         est_net = round(max(0.0, gross_budget - est_fee), 2)
 
-        # Skill match against verified user profile
+        # Skill match against verified user profile + validated production skills
         skill_match = 50.0
-        if profile and profile.skills:
-            user_skills = {s.lower().strip() for s in profile.skills}
+        user_skills = {s.lower().strip() for s in profile.skills} if profile and profile.skills else set()
+        if validated_capabilities:
+            user_skills |= {c.lower().strip().replace("_", " ") for c in validated_capabilities}
+        if user_skills:
             req_skills = {s.lower().strip() for s in job.skills_required}
             if req_skills:
                 overlap = sum(
@@ -242,9 +308,10 @@ class PlatformVerifierAgent(BaseAgent):
         for plat in platforms:
             audited = self.verify_platform(plat)
             audited.id = self.ctx.db.upsert_platform(audited)
+            self.ctx.db.upsert_platform_policy(self.build_policy_record(audited))
             if audited.id is not None:
                 platforms_by_id[audited.id] = audited
-            if audited.status == "rejected_upfront_fee":
+            if audited.status in ("rejected_upfront_fee", "rejected_region_ineligible"):
                 rejected_platforms.append(audited.name)
             else:
                 verified_platforms.append(
@@ -254,12 +321,17 @@ class PlatformVerifierAgent(BaseAgent):
                         "free_bidding": audited.free_bidding,
                         "free_bid_limit_per_month": audited.free_bid_limit_per_month,
                         "commission_rate_pct": audited.commission_rate_pct,
+                        "withdrawal_fee_pct": audited.withdrawal_fee_pct,
+                        "regional_eligibility": audited.regional_eligibility,
+                        "automation_permitted": audited.tos_automation_policy == "permitted",
                         "report": audited.verification_report,
                     }
                 )
 
         # 2. Verify all jobs and calculate net payouts after platform deductions
         profile = self.ctx.db.get_user_profile()
+        approved_caps = {s.category for s in self.ctx.db.list_skills(approved_only=True)}
+        approved_caps |= {s.skill_name for s in self.ctx.db.list_skills(approved_only=True)}
         jobs = self.ctx.db.list_jobs()
         legitimate_count = 0
         shortlisted_count = 0
@@ -268,7 +340,9 @@ class PlatformVerifierAgent(BaseAgent):
         for job in jobs:
             if job.id is None:
                 continue
-            ver = self.verify_job(job, platforms_by_id.get(job.platform_id), profile)
+            ver = self.verify_job(
+                job, platforms_by_id.get(job.platform_id), profile, validated_capabilities=approved_caps
+            )
             self.ctx.db.save_job_verification(ver)
             if ver.is_legitimate:
                 legitimate_count += 1
