@@ -13,6 +13,8 @@ data/*.db
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
+data/*.pid
+data/backups/
 data/browser_profiles/
 data/cloud_storage/
 data/deliverables/
