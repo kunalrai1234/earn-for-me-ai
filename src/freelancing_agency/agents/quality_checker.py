@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,13 @@ from .base import BaseAgent
 
 
 EXCEL_ERROR_TOKENS = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!")
+CONFIDENTIAL_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bAIza[0-9A-Za-z_-]{20,}\b", "Google/Gemini API key pattern leaked"),
+    (r"\bsk-[0-9A-Za-z]{20,}\b", "OpenAI/Anthropic secret key pattern leaked"),
+    (r"\bgh[po]_[0-9A-Za-z]{20,}\b", "GitHub token leaked"),
+    (r"(?i)(password\s*[:=]\s*\S+|bearer\s+[A-Za-z0-9\-._~+/]+=*)", "Credential or bearer token leaked"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", "Unredacted SSN-like identifier detected"),
+)
 
 
 class QualityCheckerAgent(BaseAgent):
@@ -112,8 +120,38 @@ class QualityCheckerAgent(BaseAgent):
             if dup_count > 0:
                 issues.append(f"CSV contains {dup_count} duplicate rows.")
 
-        # Compare against project scope requirements
+        elif suffix in (".md", ".txt", ".json"):
+            content = file_path.read_text(encoding="utf-8", errors="ignore").strip()
+            checks["text_length"] = len(content)
+            if not content:
+                issues.append("Text/document deliverable is empty.")
+
+        # Confidentiality & PII/secret leak scan on readable files
+        confidentiality_issues: list[str] = []
+        scan_text = ""
+        if suffix in (".csv", ".md", ".txt", ".json"):
+            scan_text = file_path.read_text(encoding="utf-8", errors="ignore")
+        elif suffix in (".xlsx", ".xlsm"):
+            wb_scan = openpyxl.load_workbook(file_path, data_only=True)
+            try:
+                parts: list[str] = []
+                for sname in wb_scan.sheetnames:
+                    for row in wb_scan[sname].iter_rows(values_only=True):
+                        for val in row:
+                            if val is not None:
+                                parts.append(str(val))
+                scan_text = "\n".join(parts)
+            finally:
+                wb_scan.close()
+        for pat, desc in CONFIDENTIAL_LEAK_PATTERNS:
+            if scan_text and re.search(pat, scan_text):
+                confidentiality_issues.append(desc)
+        checks["confidentiality_clean"] = len(confidentiality_issues) == 0
+        issues.extend(confidentiality_issues)
+
+        # Output consistency & project scope requirements check
         checks["scope_requirements_checked"] = len(project.scope_requirements)
+        checks["consistency_verified"] = len(issues) == 0
 
         correction_instructions = ""
         if issues:

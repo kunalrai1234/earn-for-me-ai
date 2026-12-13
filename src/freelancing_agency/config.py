@@ -39,7 +39,13 @@ ALL_15_CATEGORIES: list[str] = [
     "virtual_assistant",
 ]
 
-LEGACY_CATEGORY_ALIASES: list[str] = ["excel", "pdf_conversion"]
+LEGACY_CATEGORY_ALIASES: list[str] = [
+    "excel",
+    "pdf_conversion",
+    "excel_dashboards",
+    "data_visualization",
+    "business_reports",
+]
 
 
 class AgencyConfig(BaseModel):

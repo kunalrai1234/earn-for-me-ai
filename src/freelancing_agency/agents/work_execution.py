@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import json
 
+import openpyxl
+from openpyxl.chart import BarChart, Reference
 import pandas as pd
 
+from ..skills.document_formatting.processor import format_structured_markdown_report
 from ..skills.excel.processor import clean_dataframe, write_formatted_workbook
 from ..skills.pdf.processor import extract_pdf_to_dataframe
 from ..skills.research.processor import compile_research_to_dataframe
-from ..database.schemas import AgentMessage, AgentTask
+from ..database.schemas import AgentMessage, AgentTask, utc_now_iso
 from ..security import ApprovalRequiredError
 from ..skills.loader import SkillLibrary
 from .base import BaseAgent
@@ -19,16 +23,42 @@ from .base import BaseAgent
 BUILTIN_SCOPES = {
     "excel",
     "excel_automation",
+    "excel_dashboards",
     "data_entry",
     "data_cleaning",
+    "data_visualization",
     "pdf_conversion",
     "pdf_to_excel",
     "web_research",
+    "document_formatting",
+    "word_google_docs",
+    "research_and_reporting",
+    "business_reports",
 }
 
 
 class WorkExecutionAgent(BaseAgent):
     name = "WorkExecutionAgent"
+
+    def _write_workspace_manifest(
+        self, project_dir: Path, project: Any, output_files: list[str]
+    ) -> None:
+        (project_dir / "workspace_manifest.json").write_text(
+            json.dumps(
+                {
+                    "project_id": project.id,
+                    "title": project.title,
+                    "project_type": project.project_type,
+                    "deadline_at": project.deadline_at,
+                    "input_files": project.input_files,
+                    "output_files": output_files,
+                    "scope_requirements": project.scope_requirements,
+                    "updated_at": utc_now_iso(),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
     def handle_task(self, task: AgentTask) -> AgentMessage:
         input_data = task.input_data
@@ -97,6 +127,7 @@ class WorkExecutionAgent(BaseAgent):
                 project_dir,
             )
             deliverable = str(chain_res.get("final_output_file") or "")
+            self._write_workspace_manifest(project_dir, project, [deliverable])
             new_correction_count = project.correction_count + (1 if correction_instructions else 0)
             self.ctx.db.update_project(
                 project_id,
@@ -147,6 +178,53 @@ class WorkExecutionAgent(BaseAgent):
             write_formatted_workbook(cleaned_df, metrics, xlsx_path, sheet_title="Research_Findings")
             extra_info = {"research_rows": len(cleaned_df)}
 
+        elif project.project_type in ("document_formatting", "word_google_docs", "research_and_reporting", "business_reports"):
+            src = Path(project.input_files[0])
+            if not src.exists():
+                return self.reply(task, payload={"success": False, "error": f"Missing document input: {src}"})
+            sections: list[dict[str, str]] = []
+            metrics = {"original_rows": 0, "final_rows": 0}
+            if src.suffix.lower() in (".csv", ".xlsx"):
+                df = pd.read_csv(src) if src.suffix.lower() == ".csv" else pd.read_excel(src)
+                cleaned_df, metrics = clean_dataframe(df, fill_missing_text=fill_missing)
+                sections.append({"heading": "Executive Summary", "body": f"Processed {len(cleaned_df)} verified records cleanly."})
+                sections.append({"heading": "Dataset Snapshot", "body": cleaned_df.head(10).to_string(index=False)})
+            else:
+                raw_text = src.read_text(encoding="utf-8", errors="ignore")
+                metrics = {"original_rows": len(raw_text.splitlines()), "final_rows": len(raw_text.splitlines())}
+                sections.append({"heading": "Formatted Document Content", "body": raw_text})
+            out_md = project_dir / f"project_{project_id}_report.md"
+            format_structured_markdown_report(
+                title=project.title,
+                sections=sections,
+                metrics=metrics,
+                output_path=out_md,
+            )
+            xlsx_path = out_md
+            extra_info = {"document_format": "markdown_report"}
+
+        elif project.project_type in ("data_visualization", "excel_dashboards", "data_analysis"):
+            src = Path(project.input_files[0])
+            if not src.exists():
+                return self.reply(task, payload={"success": False, "error": f"Missing analysis input: {src}"})
+            df = pd.read_csv(src) if src.suffix.lower() == ".csv" else pd.read_excel(src)
+            cleaned_df, metrics = clean_dataframe(df, fill_missing_text=fill_missing)
+            xlsx_path = project_dir / f"project_{project_id}_dashboard.xlsx"
+            write_formatted_workbook(cleaned_df, metrics, xlsx_path, sheet_title="Dashboard_Data")
+            wb = openpyxl.load_workbook(xlsx_path)
+            ws = wb["Dashboard_Data"]
+            num_cols = [idx + 1 for idx, col in enumerate(cleaned_df.columns) if pd.api.types.is_numeric_dtype(cleaned_df[col])]
+            if num_cols and len(cleaned_df) >= 1:
+                chart = BarChart()
+                chart.title = f"{project.title} Overview"
+                data_ref = Reference(ws, min_col=num_cols[0], min_row=1, max_row=len(cleaned_df) + 1)
+                chart.add_data(data_ref, titles_from_data=True)
+                chart.width = 16
+                chart.height = 9
+                ws.add_chart(chart, "G2")
+            wb.save(xlsx_path)
+            extra_info = {"chart_embedded": bool(num_cols)}
+
         else:
             frames: list[pd.DataFrame] = []
             for raw_src in project.input_files:
@@ -165,6 +243,7 @@ class WorkExecutionAgent(BaseAgent):
             write_formatted_workbook(cleaned_df, metrics, xlsx_path, sheet_title="Cleaned_Data")
             extra_info = {"source_files_count": len(frames)}
 
+        self._write_workspace_manifest(project_dir, project, [str(xlsx_path)])
         new_correction_count = project.correction_count + (1 if correction_instructions else 0)
         self.ctx.db.update_project(
             project_id,

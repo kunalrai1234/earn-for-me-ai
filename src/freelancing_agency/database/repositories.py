@@ -1988,8 +1988,33 @@ class DatabaseManager:
             expenses = totals.get("expense", 0.0)
             fees = totals.get("platform_fee", 0.0)
             withdrawals = totals.get("withdrawal", 0.0)
+
+            estimated_pipeline = 0.0
+            pending_payments = 0.0
+            paid_proj_ids = {
+                int(r["project_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT project_id FROM transactions WHERE tx_type = 'earning' AND confirmed = 1 AND project_id IS NOT NULL"
+                ).fetchall()
+            }
+            all_projs = conn.execute(
+                "SELECT id, status, budget_usd, net_expected_usd FROM projects"
+            ).fetchall()
+            for p in all_projs:
+                pid = int(p["id"])
+                if pid in paid_proj_ids:
+                    continue
+                net_exp = float(p["net_expected_usd"] or p["budget_usd"] or 0.0)
+                st = str(p["status"])
+                if st in ("delivered_awaiting_acceptance", "completed"):
+                    pending_payments += net_exp
+                elif st in ("awarded_pending_approval", "awarded_approved", "in_progress", "deliverable_ready_for_qa", "qa_failed_correction_requested"):
+                    estimated_pipeline += net_exp
+
             return {
                 "confirmed_earnings_usd": round(earnings, 2),
+                "pending_payments_usd": round(pending_payments, 2),
+                "estimated_revenue_usd": round(estimated_pipeline, 2),
                 "expenses_usd": round(expenses, 2),
                 "platform_fees_usd": round(fees, 2),
                 "withdrawals_usd": round(withdrawals, 2),
