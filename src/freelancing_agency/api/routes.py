@@ -12,7 +12,12 @@ from fastapi.responses import JSONResponse
 
 from ..agents.base import AgentContext
 from ..browser import BrowserController
-from ..cost_control import CostController
+from ..cost_control import (
+    CostController,
+    build_pre_deploy_cost_disclosure,
+    request_cloud_deploy_approval,
+    verify_cloud_deploy_approval,
+)
 from ..database.schemas import AIProviderRecord
 from ..orchestrator.manager import MainManagerAgent
 from ..orchestrator.task_queue import PersistentTaskQueue
@@ -378,11 +383,46 @@ def build_api_router(context: AgentContext, manager: MainManagerAgent) -> APIRou
         return JSONResponse(
             {
                 "worker_environment": context.config.worker_environment,
+                "execution_mode": manager.control_plane.get_execution_mode(),
                 "free_first_budget_target_inr": context.config.free_first_budget_target_inr,
                 "require_approval_for_paid_resources": context.config.require_approval_for_paid_resources,
                 "discovery_interval_seconds": context.config.scheduled_discovery_interval_seconds,
                 "storage_backend": context.config.storage_backend,
+                "gcs_bucket_name": context.config.gcs_bucket_name,
+                "postgres_configured": bool(
+                    context.config.database_url
+                    and context.config.database_url.startswith(("postgres://", "postgresql://"))
+                ),
+                "cloud_run_spec": {
+                    "min_instances": 0,
+                    "max_instances": 1,
+                    "job_parallelism": 1,
+                    "memory_limit": "512Mi",
+                    "cpu_limit": "1",
+                    "discovery_cron": "*/30 * * * *",
+                    "timezone": "Asia/Kolkata",
+                    "fallback_mode": "LOCAL_ONLY",
+                },
+                "cost_disclosure": build_pre_deploy_cost_disclosure(),
+                "deploy_approved": verify_cloud_deploy_approval(context.db),
                 "workers": [w.model_dump() for w in context.db.list_workers()],
+            }
+        )
+
+    @router.post("/api/dashboard/cloud/request-deploy-approval")
+    async def request_cloud_deploy(request: Request) -> JSONResponse:
+        guard = _require_dashboard_auth(request)
+        if isinstance(guard, JSONResponse):
+            return guard
+        body = await request.json() if await request.body() else {}
+        region = str(body.get("region", "us-central1"))
+        aid, chash, disclosure = request_cloud_deploy_approval(context.db, region=region)
+        return JSONResponse(
+            {
+                "approval_id": aid,
+                "content_hash": chash,
+                "cost_disclosure": disclosure,
+                "status": "pending_approval",
             }
         )
 

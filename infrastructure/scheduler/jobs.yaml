@@ -1,12 +1,23 @@
-# Cloud Scheduler jobs for 24/7 autonomous agency operations
+# Cloud Scheduler jobs for Earn for Me AI (bounded, Free-First, idempotent interval keys)
 jobs:
-  - name: hourly-job-discovery
-    schedule: "0 * * * *"
-    timeZone: "UTC"
+  - name: discovery-30min-cycle
+    schedule: "*/30 * * * *"
+    timeZone: "Asia/Kolkata"
+    attemptDeadline: "320s"
     httpTarget:
-      uri: "https://CLOUD_RUN_URL/api/status"
-      httpMethod: "GET"
+      uri: "https://CLOUD_REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/PROJECT_ID/jobs/earn-for-me-ai-discovery-job:run"
+      httpMethod: "POST"
+      oauthToken:
+        serviceAccountEmail: "freelancing-agency-sa@PROJECT_ID.iam.gserviceaccount.com"
+    description: "Run bounded Cloud Run discovery job every 30 minutes (Asia/Kolkata)"
   - name: daily-skill-training
     schedule: "0 2 * * *"
-    timeZone: "UTC"
-    description: "Trigger daily skill gap discovery & benchmark validation"
+    timeZone: "Asia/Kolkata"
+    attemptDeadline: "320s"
+    httpTarget:
+      uri: "https://CLOUD_REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/PROJECT_ID/jobs/earn-for-me-ai-discovery-job:run"
+      httpMethod: "POST"
+      body: '{"overrides":{"containerOverrides":[{"args":["--task","skill_training"]}]}}'
+      oauthToken:
+        serviceAccountEmail: "freelancing-agency-sa@PROJECT_ID.iam.gserviceaccount.com"
+    description: "Trigger bounded idle-time skill discovery & sandbox validation job"

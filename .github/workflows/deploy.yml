@@ -1,14 +1,16 @@
 name: Deploy to Cloud Run
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
-  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: ${{ vars.GCP_PROJECT_ID != '' }}
+    # Explicitly requires both GCP_PROJECT_ID and ALLOW_CLOUD_RUN_DEPLOY == 'true'
+    # so public/forked pushes never trigger billable cloud provisioning unapproved.
+    if: ${{ vars.GCP_PROJECT_ID != '' && vars.ALLOW_CLOUD_RUN_DEPLOY == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -19,11 +21,11 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Build and push Cloud Run image
+      - name: Print pricing assumptions & deploy bounded Cloud Run service + job
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          CONFIRM_BILLABLE_DEPLOY: "yes"
         run: |
-          gcloud builds submit --tag "gcr.io/${{ vars.GCP_PROJECT_ID }}/freelancing-agency-worker:${{ github.sha }}"
-          gcloud run deploy freelancing-agency-worker \
-            --image "gcr.io/${{ vars.GCP_PROJECT_ID }}/freelancing-agency-worker:${{ github.sha }}" \
-            --region "${{ vars.GCP_REGION || 'us-central1' }}" \
-            --platform managed \
-            --no-allow-unauthenticated
+          chmod +x scripts/deploy.sh
+          ./scripts/deploy.sh

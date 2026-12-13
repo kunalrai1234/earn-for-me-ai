@@ -32,6 +32,8 @@ dev = ["pytest>=8.0.0"]
 cloud = [
     "psycopg[binary]>=3.2.0",
     "google-cloud-storage>=2.18.0",
+    "google-cloud-secret-manager>=2.20.0",
+    "google-cloud-firestore>=2.19.0",
 ]
 
 [project.scripts]

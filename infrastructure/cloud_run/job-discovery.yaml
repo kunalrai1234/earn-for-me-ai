@@ -1,0 +1,73 @@
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: earn-for-me-ai-discovery-job
+  labels:
+    cloud.googleapis.com/location: CLOUD_REGION
+spec:
+  template:
+    spec:
+      parallelism: 1
+      taskCount: 1
+      template:
+        spec:
+          serviceAccountName: freelancing-agency-sa@PROJECT_ID.iam.gserviceaccount.com
+          maxRetries: 1
+          timeoutSeconds: 300
+          containers:
+            - image: CLOUD_REGION-docker.pkg.dev/PROJECT_ID/earn-for-me-ai/worker:latest
+              command: ["python", "-m", "freelancing_agency.workers.cloud_run_job"]
+              args: ["--task", "discovery"]
+              env:
+                - name: AGENCY_WORKER_ENV
+                  value: cloud_run
+                - name: AGENCY_EXECUTION_MODE
+                  value: FREE_FIRST
+                - name: AGENCY_STORAGE_BACKEND
+                  value: gcs
+                - name: GCS_BUCKET_NAME
+                  value: PROJECT_ID-freelancing-deliverables
+                - name: AGENCY_DISCOVERY_INTERVAL_SECONDS
+                  value: "1800"
+                - name: AGENCY_LOW_COST_MODE
+                  value: "true"
+                - name: AGENCY_MAX_DAILY_SPEND_USD
+                  value: "0.0"
+                - name: AGENCY_MAX_MONTHLY_SPEND_USD
+                  value: "0.0"
+                - name: GOOGLE_CLOUD_PROJECT
+                  value: PROJECT_ID
+                - name: GEMINI_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: gemini-api-key
+                      key: latest
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: agency-postgres-url
+                      key: latest
+                - name: AGENCY_MASTER_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: agency-master-key
+                      key: latest
+                - name: AGENCY_LOCAL_AGENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: agency-local-agent-secret
+                      key: latest
+                - name: TELEGRAM_BOT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: telegram-bot-token
+                      key: latest
+                - name: TELEGRAM_ALLOWED_USER_IDS
+                  valueFrom:
+                    secretKeyRef:
+                      name: telegram-allowed-user-ids
+                      key: latest
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "512Mi"

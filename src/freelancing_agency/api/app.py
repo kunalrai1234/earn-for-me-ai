@@ -16,6 +16,7 @@ from ..ai_gateway import AIGateway
 from ..config import AgencyConfig
 from ..database.repositories import DatabaseManager
 from ..integrations.gemini import GeminiClient
+from ..integrations.secret_manager import GCPSecretManagerClient
 from ..logging_config import configure_logging
 from ..security import SecretStore
 from ..workers.project_execution import ProjectExecutionWorker
@@ -24,6 +25,7 @@ from .webhooks import build_webhook_routes
 
 
 def build_cloud_context(config: AgencyConfig | None = None) -> AgentContext:
+    GCPSecretManagerClient(config.firestore_project_id if config else None).hydrate_env()
     cfg = config or AgencyConfig.from_env()
     configure_logging(cfg.log_level)
     db = DatabaseManager(cfg.db_path, database_url=cfg.database_url)
