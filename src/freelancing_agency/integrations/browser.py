@@ -26,8 +26,11 @@ class BrowserAutomationAdapter:
     """Manages authorized persistent browser sessions without storing passwords or bypassing CAPTCHAs."""
 
     def __init__(self, config: AgencyConfig, db: DatabaseManager) -> None:
+        from ..browser.controller import BrowserController
+
         self.config = config
         self.db = db
+        self.controller = BrowserController(config, db)
 
     def is_available(self) -> bool:
         return self.config.browser_automation_enabled and sync_playwright is not None

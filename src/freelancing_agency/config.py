@@ -61,6 +61,8 @@ class AgencyConfig(BaseModel):
     # Browser automation starts disabled until discovery, verification, and proposals are tested.
     browser_automation_enabled: bool = False
     browser_headless: bool = False
+    browser_mode: str = "manual_handoff"  # chrome_mcp | playwright_cdp | manual_handoff
+    chrome_cdp_url: str = "http://127.0.0.1:9222"
 
     # Mandatory human-in-the-loop compliance gates
     require_human_approval_for_bids: bool = True
@@ -147,6 +149,8 @@ class AgencyConfig(BaseModel):
             gemini_model=os.environ.get("AGENCY_GEMINI_MODEL", "gemini-4-hydrogen"),
             gemini_fast_model=os.environ.get("AGENCY_GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"),
             browser_automation_enabled=os.environ.get("AGENCY_BROWSER_AUTOMATION", "false").lower() == "true",
+            browser_mode=os.environ.get("AGENCY_BROWSER_MODE", "manual_handoff"),
+            chrome_cdp_url=os.environ.get("CHROME_CDP_URL", "http://127.0.0.1:9222"),
             storage_backend=os.environ.get("AGENCY_STORAGE_BACKEND", "local"),
             gcs_bucket_name=os.environ.get("GCS_BUCKET_NAME", ""),
             cloud_worker_url=os.environ.get("CLOUD_WORKER_URL", "http://127.0.0.1:8080"),
