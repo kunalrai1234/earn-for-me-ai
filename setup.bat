@@ -52,9 +52,9 @@ if errorlevel 1 (
 echo [4/5] Checking Playwright Chromium browser availability ...
 ".venv\Scripts\python.exe" -m playwright install chromium
 
-echo [5/5] Creating Desktop shortcut "AI Freelancing Agency" ...
+echo [5/5] Creating Desktop shortcut "Earn for Me AI" ...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\create_desktop_shortcut.ps1"
 
 echo.
-echo [SUCCESS] Setup complete! You can now double-click "AI Freelancing Agency" on your Desktop.
+echo [SUCCESS] Setup complete! You can now double-click "Earn for Me AI" on your Desktop.
 pause

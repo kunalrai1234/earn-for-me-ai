@@ -3539,3 +3539,22 @@ class DatabaseManager:
             rows = conn.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) for r in rows]
 
+    def record_notification(
+        self,
+        *,
+        event_type: str,
+        channel: str,
+        title: str,
+        body: str,
+        delivery_status: str = "sent",
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO notifications (event_type, channel, title, body, delivery_status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (event_type, channel, title, body, delivery_status, utc_now_iso()),
+            )
+            return int(cur.lastrowid)
+

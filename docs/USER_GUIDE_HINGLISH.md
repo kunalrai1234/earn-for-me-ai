@@ -1,6 +1,6 @@
-# AI Freelancing Agency - Aasaan User Guide (Hindi / Hinglish)
+# Earn for Me AI - Complete User Guide (Hindi / Hinglish)
 
-Yeh guide aapko bina coding ya Antigravity khole apni **Local Autonomous AI Freelancing Agency** ko Windows laptop par chalane ka poora aasaan tareeka batati hai.
+Yeh guide aapko bina coding ya Antigravity khole apni **Earn for Me AI (Hybrid Autonomous Multi-Agent Freelancing Agency)** ko Windows laptop aur mobile phone se safely chalane ka poora tareeka batati hai.
 
 ---
 
@@ -9,106 +9,121 @@ Yeh guide aapko bina coding ya Antigravity khole apni **Local Autonomous AI Free
 1. Project folder mein **`setup.bat`** par double-click karein.
 2. Yeh script automatically:
    - Python `.venv` environment check/create karegi,
-   - Zaroori packages (`streamlit`, `apscheduler`, `pystray`, `keyring`, `openpyxl`, `pymupdf`, etc.) install karegi,
-   - Local SQLite database (`data/agency.db`) aur folders taiyaar karegi,
-   - Aapke Windows Desktop par **`AI Freelancing Agency`** shortcut banayegi.
-3. Setup poora hone ke baad aapko baar-baar Antigravity ya terminal kholne ki zaroorat nahi hai.
+   - Zaroori packages (`fastapi`, `uvicorn`, `streamlit`, `apscheduler`, `pystray`, `keyring`, `openpyxl`, `pymupdf`, `playwright`, etc.) install karegi,
+   - Local database (`data/agency.db`) aur folders (`data/deliverables`, `data/browser_profiles`, `logs`) taiyaar karegi,
+   - Aapke Windows Desktop par **`Earn for Me AI`** shortcut (`Earn for Me AI.lnk`) banayegi.
+3. Agar PWA dashboard rebuild karna ho toh `apps/dashboard` mein `npm run build` run kar sakte hain (pre-built `apps/dashboard/dist` pehle se ready hota hai).
+4. Setup poora hone ke baad Antigravity open rakhne ki zaroorat nahi hai.
 
 ---
 
-## 2. Daily Startup (Rozana App Kaise Chalu Karein)
+## 2. Daily Startup & System Tray (Rozana App Kaise Chalu Karein)
 
-- Apne Desktop par **`AI Freelancing Agency`** shortcut par double-click karein (ya `start_agency.bat` chalayein).
+- Desktop par **`Earn for Me AI`** shortcut par double-click karein (ya `start_agency.bat` chalayein).
 - System automatically:
-  1. Check karta hai ki koi duplicate instance pehle se chal toh nahi raha (`data/agency.pid`).
+  1. Check karta hai ki koi duplicate instance pehle se chal toh nahi raha (`data/agency.pid` + port lock).
   2. Background runner ko **Standby Mode** mein start karta hai.
-  3. Windows System Tray (clock ke paas) mein **AI Agency** icon add karta hai.
-  4. Browser mein local dashboard (`http://127.0.0.1:8501`) kholta hai.
-- **Standby Mode ka matlab:** App khulne par turant koi bid, message ya job submission nahi karti jab tak aap **"Start Earning"** button ya command na dein.
+  3. Windows System Tray (clock ke paas) mein **Earn for Me AI** icon add karta hai (menu: *Open Dashboard, Start Earning, Pause, Resume, Stop, Exit*).
+  4. Browser mein responsive PWA dashboard **`http://127.0.0.1:8080`** kholta hai (agar PWA dist na ho toh fallback Streamlit `:8501` par khulta hai).
+- **Standby Mode ka matlab:** App khulne par koi bid, client message, ya submission tab tak nahi hota jab tak aap **START EARNING** button ya command na dein.
 
 ---
 
-## 3. First-Time Setup Wizard & Settings Kaise Bharein
+## 3. First-Time Passcode, Mobile Control & Device Revocation
 
-Dashboard ke **Settings** tab mein jayein aur apni asli details bharein:
-
-1. **Personal & Profile Information:** Asli naam, location, professional headline, hourly rate, aur sirf wahi skills jo aapke paas sach mein hain.
-2. **Secure Credentials (Windows Credential Manager):**
-   - `GEMINI_API_KEY` (AI reasoning ke liye)
-   - `TELEGRAM_BOT_TOKEN` aur `TELEGRAM_CHAT_ID` (phone/desktop alerts ke liye)
-   - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` (email alerts ke liye)
-   - Yeh saare keys code ya plain files mein nahi balki **Windows Credential Manager (`keyring`)** mein safely save hote hain.
-3. **Budget & Safety Controls:**
-   - Daily/Monthly API budget limit set karein.
-   - Browser human-like speed limits aur approval rules check karein.
-4. **Windows Startup Option:** Agar aap chahte hain ki laptop on hote hi agency standby mein chale, toh **"Start AI Agency automatically on Windows login"** checkbox enable karein.
+- Pehli baar `http://127.0.0.1:8080` kholne par **Application Settings / Auth** mein apna **Passcode** set karein (PBKDF2-HMAC hashed, plaintext save nahi hota).
+- **Mobile Phone se Operate Karein (PWA):**
+  - Same Wi-Fi / LAN ya private tunnel par mobile browser mein dashboard URL kholein aur **Install App (Add to Home Screen)** karein.
+  - Expiring session tokens milte hain.
+  - Agar phone kho jaye ya session band karna ho toh **Application Settings -> Active Devices** se ek click mein us device ko **Revoke** kar sakte hain.
+  - Emergency ke liye top bar aur mobile mein hamesha **EMERGENCY STOP** button available rehta hai.
 
 ---
 
-## 4. Natural Language Commands (Hindi / Hinglish / English)
+## 4. AI Providers, OmniRoute & Free-First Mode
 
-Dashboard ke **Overview** ya **AI Agents** tab mein command box hai. Aap aam bhasha mein commands likh sakte hain:
+- **AI Provider Settings** page par jake apna primary provider aur fallback chain set karein:
+  - Local **OmniRoute** (`http://localhost:20128/v1`), Direct **Gemini API**, **OpenAI**, **Anthropic**, **OpenRouter**, **DeepSeek**, **Groq**, ya local **Ollama**.
+  - Default target budget **INR 0 / month** (`Free-First` mode) hai: system bina explicit approval ke kisi paid provider ya paid resource par switch nahi karta.
+- Saare API keys (`GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, etc.) **Windows Credential Manager (`keyring`)** / Secret Store mein safely save hote hain — kabhi `.env` ya GitHub mein plaintext commit mat karein.
 
-| Command (Jo Aap Likh Sakte Hain) | System Kya Karega |
+---
+
+## 5. Chrome Browser Connection & Remote Browser Worker
+
+- **Browser Control** page par 3 safe modes milte hain:
+  1. **Chrome DevTools MCP (`chrome_mcp`):** `chrome://inspect/#remote-debugging` par authorized Chrome tab connect karne ke liye.
+  2. **Playwright CDP (`playwright_cdp`):** Dedicated profile ke saath `http://127.0.0.1:9222` (strictly localhost-only).
+  3. **Manual Handoff (`manual_handoff`):** Jahan website automation allow nahi karti ya CAPTCHA/OTP aata hai, wahan system ruk jata hai aur aapko manual action complete karne ke liye link/draft dikhata hai.
+- Agar Cloud Worker koi browser task queue kare toh local laptop par **`start_browser_worker.bat`** chalayein (outbound-only queue polling; laptop ka port kabhi public internet par expose nahi hota).
+
+---
+
+## 6. Execution Modes (Local, Cloud, Hybrid, Free-First, Manual)
+
+**Execution Environment Manager** page par mode chunein:
+- **LOCAL ONLY:** Sab kuch aapke Windows laptop par chalta hai.
+- **CLOUD ONLY:** Eligible tasks Cloud Run / Oracle worker par chalte hain (browser tasks tab tak `WAITING_FOR_LOCAL_WORKER` rehte hain jab tak laptop worker connect na ho).
+- **HYBRID:** Local browser/files + Cloud discovery/analytics saath kaam karte hain.
+- **FREE-FIRST:** Free resources ko priority deta hai aur paid actions ko rok deta hai.
+- **MANUAL:** Har task ka environment aap khud choose karte hain.
+
+---
+
+## 7. Natural Language Command Centre (Hindi / Hinglish / English)
+
+Dashboard ke **Executive Overview** ya **AI Agent Control Centre** mein seedha likhein:
+
+| Command | System Kya Karega |
 |---|---|
-| `Start earning.` | 30-minute autonomous loop aur job discovery start karega |
-| `Mere liye jobs dhundo.` | Genuine freelance platforms par matching jobs scan karega |
-| `Meri profiles update karo.` | Real skills aur portfolio ke hisaab se profile draft check karega |
-| `Naya skill develop karo.` | Demand ke hisaab se naye marketable skills research/build/test karega |
-| `Mere portfolio ke liye examples banao.` | Genuine `DEMO PROJECT` portfolio samples taiyaar karega |
-| `Mere pending projects complete karo.` | Active awarded projects ke deliverables execute aur verify karega |
-| `Show my earnings.` | Real SQLite earnings aur pending balances dikhayega (zero fake numbers) |
-| `Stop all operations.` | Saare scheduled cycles ko safely rok dega |
+| `START EARNING` | Immediate job scan + 30-minute discovery loop start karega |
+| `Mere liye Excel jobs dhundo.` | Legitimate platforms se Excel jobs scan aur score karega |
+| `Meri profiles improve karo.` | Truthful profile completeness check aur improvement drafts banayega |
+| `Mere portfolio ke liye sample projects banao.` | Watermarked `DEMO PROJECT` samples + QA report banayega |
+| `Naya profitable skill develop karo.` | Skill Discovery -> Sandbox Build -> Level 4/5 Validation workflow chalayega |
+| `Aaj ki actual earnings batao.` | Confirmed earnings vs pending vs estimated ledger dikhayega |
+| `Stop all agents.` | Saare active cycles ko safely band karega |
 
 ---
 
-## 5. Approvals & Safety Rules (Sab Kuch Aapke Control Mein)
+## 8. Telegram Bot Commands (17 Commands + Signed Approval Links)
 
-- **No Fake Claims:** System kabhi fake experience, jhoote client claims, ya random numbers nahi dikhata. Portfolio samples par saaf **`DEMO PROJECT`** label hota hai.
-- **Approvals Tab:**
-  - Naye proposals bhejne se pehle,
-  - Naye account/profile apply karne se pehle,
-  - Client ko final deliverables submit karne se pehle,
-  - Aapko **Approvals** tab aur Telegram/Email par notification milta hai. Aap **Approve** ya **Reject** kar sakte hain.
-- **Crash / Laptop Restart Recovery:**
-  - Agar kaam ke beech laptop band ya restart ho jaye, toh next startup par system `worker_checkpoints` aur `task_queue` check karta hai.
-  - External actions (`submit_proposal`, `send_message`, `finalize_delivery`) ko automatically dubara repeat **nahi** karta — unhein manual reconciliation ke liye mark karta hai taaki duplicate bid ya message na jaye.
+Sirf authorized `TELEGRAM_ALLOWED_USER_IDS` hi bot use kar sakte hain (unauthorized attempts audit log mein record hote hain):
 
----
+| Command | Kaam |
+|---|---|
+| `/start` | Agency standby/welcome status |
+| `/status` | Worker status, active tasks, health report |
+| `/earn` | START EARNING operations shuru karein |
+| `/pause` | Discovery/operations pause karein |
+| `/resume` | Paused operations resume karein |
+| `/stop` | Normal stop |
+| `/jobs` | Top verified matching jobs |
+| `/proposals` | Pending aur submitted proposals summary |
+| `/pending` | Approvals + HMAC signed one-click approve/reject commands |
+| `/projects` | Active aur completed client projects |
+| `/skills` | Validated Skill Registry list |
+| `/learn` | Idle-time skill development start karein |
+| `/portfolio` | Generated `DEMO PROJECT` portfolio gallery summary |
+| `/earnings` | Confirmed, pending, aur expenses ledger |
+| `/workers` | Local, Cloud Run, Oracle worker health & heartbeats |
+| `/report` | Daily earnings & activity report |
+| `/emergency` | Instant EMERGENCY STOP |
 
-## 6. 15 Dashboard Tabs (Short Overview)
-
-1. **Overview**: Standby/Running status, Start/Pause/Resume/Stop buttons, Hindi/Hinglish command centre, live metrics.
-2. **AI Agents**: 11 agents (`MainManagerAgent` + 10 specialized agents) ka status aur direct command runner.
-3. **Job Discovery**: Discovered jobs, match score, platform fees aur legitimacy check.
-4. **Proposals**: Generated proposals aur unka approval/submission status.
-5. **Client Messages**: Client replies aur response drafts.
-6. **Platform Accounts**: Verified platforms aur account status.
-7. **Profile Management**: Real profile fields, bio aur skill tags.
-8. **Portfolio**: Generated `DEMO PROJECT` samples aur deliverables path.
-9. **Skill Development**: Self-learning skills registry, gaps aur validation status.
-10. **Active Projects**: Awarded/running client projects.
-11. **Completed Projects**: Verified & delivered projects.
-12. **Earnings**: Confirmed payments aur expenses ledger.
-13. **Approvals**: Pending human approvals (One-click Approve / Reject).
-14. **Settings**: First-Time Setup Wizard, Windows Credential Manager keys, Windows startup toggle, notification preferences.
-15. **Activity Logs**: Real audit logs, notifications log, aur errors.
+- **Signed Approval Protection:** Har Telegram approval link aur `/approve <id> <hash_prefix>` command HMAC signature + content SHA-256 hash se bandha hota hai. Agar content badla gaya toh approval automatically reject ho jata hai.
+- **Privacy Redaction:** Telegram aur Email alerts mein client emails, phone numbers, ya API keys automatic `[REDACTED]` kar diye jate hain.
 
 ---
 
-## 7. Troubleshooting (`diagnostics.bat`) & Update
+## 9. Dashboard ke 21 Sections (Short Overview)
 
-- **App start nahi ho rahi ya error aa raha hai?**
-  - `diagnostics.bat` par double-click karein. Yeh Python, packages, `dashboard/app.py` syntax, SQLite database aur API key setup check karke report dega.
-- **App atak gayi hai?**
-  - `restart_agency.bat` chalayein — yeh purani process ko band karke clean startup karega.
-- **Dependencies update karni hain?**
-  - `update_agency.bat` chalayein.
+1. Executive Overview | 2. AI Agent Control Centre | 3. Execution Environment Manager | 4. Job Discovery | 5. Proposal Manager | 6. Client Messages | 7. Platform Accounts | 8. Profile Management | 9. Portfolio Gallery | 10. Skill Development Centre | 11. Active Projects | 12. Completed Projects | 13. Quality Reports | 14. Earnings and Expenses | 15. Approval Centre | 16. AI Provider Settings | 17. Browser Control | 18. Cloud Deployment | 19. Notifications | 20. Security and Audit Logs | 21. Application Settings.
 
 ---
 
-## 8. Safe Shutdown (App Safely Band Kaise Karein)
+## 10. Troubleshooting & Safe Shutdown
 
-1. **Best Tareeka:** Windows System Tray mein **AI Agency** icon par right-click karein aur **Exit** (ya pehle **Stop**) dabayein.
-2. **Alternate Tareeka:** Project folder mein **`stop_agency.bat`** par double-click karein.
-3. Isse background scheduler aur local Streamlit dashboard dono cleanly band ho jate hain aur `data/agency.pid` remove ho jata hai.
+- **System Check (`diagnostics.bat`):** Double-click karein — Python, FastAPI/PWA dist (`apps/dashboard/dist`), packages, DB, ports (`8080`/`8501`), aur Credential Manager keys verify karta hai.
+- **Restart (`restart_agency.bat`):** Stuck process clean karke wapas standby mein launch karta hai.
+- **Update (`update_agency.bat`):** Dependencies aur schema validate karta hai.
+- **Safe Shutdown:** System Tray mein **Earn for Me AI** icon -> **Exit**, ya project folder mein **`stop_agency.bat`** double-click karein. Isse background scheduler aur dashboard cleanly band ho jate hain aur checkpoints save rehte hain.

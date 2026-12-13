@@ -1,4 +1,4 @@
-"""Windows System Tray application launching standalone backend + Streamlit dashboard."""
+"""Windows System Tray application launching standalone backend + Earn for Me AI dashboard."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def create_tray_image() -> Image.Image:
 class StandaloneDesktopLauncher:
     """Manages SingleInstanceLock, LocalAgencyRunner, Streamlit subprocess, and System Tray controls."""
 
-    def __init__(self, config: AgencyConfig | None = None, *, dashboard_port: int = 8501) -> None:
+    def __init__(self, config: AgencyConfig | None = None, *, dashboard_port: int = 8080) -> None:
         self.config = config or AgencyConfig.from_env()
         self.dashboard_port = dashboard_port
         self.dashboard_url = f"http://127.0.0.1:{dashboard_port}"
@@ -41,9 +41,21 @@ class StandaloneDesktopLauncher:
     def start_dashboard_process(self) -> None:
         if is_port_in_use("127.0.0.1", self.dashboard_port):
             return
-        app_path = self.config.project_root / "dashboard" / "app.py"
-        self._streamlit_proc = subprocess.Popen(
-            [
+        pwa_index = self.config.project_root / "apps" / "dashboard" / "dist" / "index.html"
+        if pwa_index.exists():
+            cmd = [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "freelancing_agency.api.app:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(self.dashboard_port),
+            ]
+        else:
+            app_path = self.config.project_root / "dashboard" / "app.py"
+            cmd = [
                 sys.executable,
                 "-m",
                 "streamlit",
@@ -53,7 +65,9 @@ class StandaloneDesktopLauncher:
                 str(self.dashboard_port),
                 "--server.headless",
                 "true",
-            ],
+            ]
+        self._streamlit_proc = subprocess.Popen(
+            cmd,
             cwd=str(self.config.project_root),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -105,7 +119,7 @@ class StandaloneDesktopLauncher:
             try:
                 import pystray
 
-                icon = pystray.Icon("ai_freelancing_agency", create_tray_image(), "AI Freelancing Agency")
+                icon = pystray.Icon("earn_for_me_ai", create_tray_image(), "Earn for Me AI")
                 menu_items = [
                     pystray.MenuItem(label, lambda _ic, _it, fn=cb: fn())
                     for label, cb in self.build_tray_menu(icon)

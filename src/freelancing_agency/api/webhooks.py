@@ -35,8 +35,24 @@ def build_webhook_routes(context: AgentContext, manager: MainManagerAgent) -> li
         )
         return JSONResponse({"ok": True, "event": event})
 
+    async def telegram_approval_action(request: Request) -> JSONResponse:
+        q = request.query_params
+        try:
+            res = tg_handler.execute_signed_approval(
+                approval_id=int(q["approval_id"]),
+                content_hash=str(q.get("hash", "")),
+                decision=str(q.get("decision", "")),
+                signature=str(q.get("sig", "")),
+            )
+            return JSONResponse(res)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
     return [
         Route("/api/telegram/webhook", telegram_webhook, methods=["POST"]),
+        Route("/api/telegram/approve", telegram_approval_action, methods=["GET", "POST"]),
         Route("/webhooks/telegram", telegram_webhook, methods=["POST"]),
         Route("/webhooks/github", github_webhook, methods=["POST"]),
     ]

@@ -8,13 +8,13 @@ if (-not (Test-Path $TargetBat)) {
 }
 
 $DesktopPath = [Environment]::GetFolderPath("Desktop")
-$ShortcutPath = Join-Path $DesktopPath "AI Freelancing Agency.lnk"
+$ShortcutPath = Join-Path $DesktopPath "Earn for Me AI.lnk"
 
 $WshShell = New-Object -ComObject WScript.Shell
 $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = $TargetBat
 $Shortcut.WorkingDirectory = $RepoRoot
-$Shortcut.Description = "Autonomous Local AI Freelancing Agency"
+$Shortcut.Description = "Earn for Me AI - Autonomous Multi-Agent Freelancing Agency"
 $Shortcut.WindowStyle = 7
 
 $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
