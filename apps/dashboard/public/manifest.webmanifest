@@ -1,0 +1,10 @@
+{
+  "name": "Earn for Me AI",
+  "short_name": "EarnForMeAI",
+  "description": "Hybrid Autonomous Multi-Agent Freelancing Agency Control Plane",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": []
+}

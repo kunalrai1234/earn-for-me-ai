@@ -655,6 +655,25 @@ CREATE TABLE IF NOT EXISTS notifications (
     delivery_status TEXT NOT NULL DEFAULT 'sent',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    passcode_hash TEXT NOT NULL,
+    mfa_enabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    device_name TEXT NOT NULL DEFAULT 'browser',
+    expires_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -3437,4 +3456,86 @@ class DatabaseManager:
                     "total_cost_usd": round(float(r["total_cost_usd"] or 0.0), 6),
                 }
             return stats
+
+    # ------------------------------------------------------------------
+    # Users, Authenticated Mobile/Web Sessions & Device Revocation
+    # ------------------------------------------------------------------
+    def upsert_user(
+        self, *, user_id: str, username: str, passcode_hash: str, mfa_enabled: bool = False
+    ) -> None:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (user_id, username, passcode_hash, mfa_enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(username) DO UPDATE SET
+                    passcode_hash = excluded.passcode_hash,
+                    mfa_enabled = excluded.mfa_enabled,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, username, passcode_hash, int(mfa_enabled), now, now),
+            )
+
+    def get_user(self, username: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+            return dict(r) if r else None
+
+    def create_user_session(
+        self, *, session_id: str, user_id: str, token_hash: str, device_name: str, expires_at: str
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_sessions (session_id, user_id, token_hash, device_name, expires_at, revoked, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                """,
+                (session_id, user_id, token_hash, device_name, expires_at, utc_now_iso()),
+            )
+
+    def validate_user_session(self, token_hash: str) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            r = conn.execute(
+                """
+                SELECT s.session_id, s.user_id, s.device_name, s.expires_at, s.revoked, u.username
+                FROM user_sessions s
+                JOIN users u ON s.user_id = u.user_id
+                WHERE s.token_hash = ? AND s.revoked = 0 AND s.expires_at > ?
+                """,
+                (token_hash, now),
+            ).fetchone()
+            return dict(r) if r else None
+
+    def list_user_sessions(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if user_id:
+                rows = conn.execute(
+                    "SELECT session_id, user_id, device_name, expires_at, revoked, created_at FROM user_sessions WHERE user_id = ? ORDER BY created_at DESC",
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT session_id, user_id, device_name, expires_at, revoked, created_at FROM user_sessions ORDER BY created_at DESC"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def revoke_user_session(self, session_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE user_sessions SET revoked = 1 WHERE session_id = ? AND revoked = 0",
+                (session_id,),
+            )
+            return cur.rowcount > 0
+
+    def list_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_notifications(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [dict(r) for r in rows]
 
