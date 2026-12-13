@@ -109,11 +109,28 @@ class AgencyRepository(Protocol):
     def upsert_job(self, job: JobPosting) -> tuple[int, bool]: ...
     def create_proposal(self, proposal: Proposal) -> int: ...
     def create_approval(
-        self, *, entity_type: str, entity_id: str | int, action: str, requested_by: str, notes: str = ""
+        self,
+        *,
+        entity_type: str,
+        entity_id: str | int,
+        action: str,
+        requested_by: str,
+        notes: str = "",
+        content_payload: dict[str, Any] | str | None = None,
+        content_hash: str = "",
     ) -> int: ...
     def resolve_approval(
         self, approval_id: int, *, approved: bool, decided_by: str = "human_owner", notes: str = ""
     ) -> None: ...
+    def verify_approval_for_action(
+        self,
+        *,
+        entity_type: str,
+        entity_id: str | int,
+        action: str,
+        content_payload: dict[str, Any] | str | None = None,
+        approval_id: int | None = None,
+    ) -> dict[str, Any]: ...
     def get_financial_summary(self) -> dict[str, Any]: ...
     def backup_database(self, destination_path: Path) -> Path: ...
 

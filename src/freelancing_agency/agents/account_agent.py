@@ -7,7 +7,7 @@ from typing import Any
 
 from ..integrations.browser import BrowserAutomationAdapter
 from ..database.schemas import AgentMessage, AgentTask, ApprovedAccount, UserProfile
-from ..security import CaptchaOrVerificationRequired, SessionExpiredError
+from ..security import CaptchaOrVerificationRequired, SessionExpiredError, compute_content_hash
 from .base import BaseAgent
 
 
@@ -33,6 +33,125 @@ class AccountManagementAgent(BaseAgent):
         if existing:
             return existing
         raise ValueError("No UserProfile configured. Provide truthful user profile data first.")
+
+    def analyze_profile_completeness(self, profile: UserProfile) -> dict[str, Any]:
+        """Audit master profile quality strictly against truthful user-supplied data."""
+        checks = {
+            "full_name": bool(profile.full_name.strip()),
+            "headline": len(profile.headline.strip()) >= 10,
+            "bio": len(profile.bio.strip()) >= 25,
+            "skills": len(profile.skills) >= 3,
+            "portfolio_items": len(profile.portfolio_items) >= 1,
+            "verified_real_identity": bool(profile.verified_real_identity),
+        }
+        score = round((sum(1 for ok in checks.values() if ok) / len(checks)) * 100.0, 2)
+        missing = [k for k, ok in checks.items() if not ok]
+        recommendations: list[str] = []
+        if "skills" in missing:
+            recommendations.append("Add at least 3 genuine verified skills.")
+        if "portfolio_items" in missing:
+            recommendations.append("Generate or link a labeled DEMO PROJECT portfolio sample.")
+        if "bio" in missing:
+            recommendations.append("Expand bio with real tools and delivery workflow.")
+        suggested_titles = [
+            f"{profile.headline}" if profile.headline else "Excel, PDF & Python Automation Specialist",
+            f"Data Cleaning & {profile.skills[0]} Specialist" if profile.skills else "Data Processing Specialist",
+        ]
+        return {
+            "completeness_score": score,
+            "missing_fields": missing,
+            "recommendations": recommendations,
+            "suggested_titles": suggested_titles,
+        }
+
+    def draft_platform_profile_update(
+        self,
+        *,
+        platform_name: str,
+        profile: UserProfile,
+        current_platform_bio: dict[str, Any] | None = None,
+        service_listings: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Prepare a truthful platform-specific profile update only when meaningful improvements exist."""
+        approved_skills = [s.skill_name for s in self.ctx.db.list_skills(approved_only=True)]
+        combined_skills = list(dict.fromkeys([*profile.skills, *approved_skills]))
+        draft = {
+            "platform_name": platform_name,
+            "full_name": profile.full_name,
+            "headline": profile.headline,
+            "bio": profile.bio,
+            "skills": combined_skills,
+            "hourly_rate_usd": profile.hourly_rate_usd,
+            "service_listings": list(service_listings or []),
+            "verified_real_identity": profile.verified_real_identity,
+        }
+        cur = current_platform_bio or {}
+        meaningful_diff = (
+            str(cur.get("headline", "")).strip() != str(draft["headline"]).strip()
+            or str(cur.get("bio", "")).strip() != str(draft["bio"]).strip()
+            or sorted(s.lower() for s in cur.get("skills", [])) != sorted(s.lower() for s in combined_skills)
+            or list(cur.get("service_listings", [])) != draft["service_listings"]
+        )
+        if not meaningful_diff:
+            return {
+                "update_needed": False,
+                "status": "skipped_no_meaningful_improvement",
+                "reason": "Current platform profile already matches verified master profile; skipped redundant edit.",
+                "draft": draft,
+            }
+        content_hash = compute_content_hash(draft)
+        approval_id = self.ctx.db.create_approval(
+            entity_type="profile",
+            entity_id=platform_name,
+            action="profile_publication",
+            requested_by=self.name,
+            notes=f"Publish updated truthful profile for {platform_name}.",
+            content_payload=draft,
+            content_hash=content_hash,
+        )
+        return {
+            "update_needed": True,
+            "status": "awaiting_approval",
+            "approval_id": approval_id,
+            "content_hash": content_hash,
+            "draft": draft,
+        }
+
+    def request_account_registration_approval(
+        self, *, platform_name: str, account_handle: str, profile_url: str = ""
+    ) -> dict[str, Any]:
+        payload = {"platform_name": platform_name, "account_handle": account_handle, "profile_url": profile_url}
+        content_hash = compute_content_hash(payload)
+        approval_id = self.ctx.db.create_approval(
+            entity_type="account",
+            entity_id=f"{platform_name}:{account_handle}",
+            action="account_registration",
+            requested_by=self.name,
+            notes=f"Submit authorized account registration for {platform_name} ({account_handle}).",
+            content_payload=payload,
+            content_hash=content_hash,
+        )
+        return {"approval_id": approval_id, "content_hash": content_hash, "status": "awaiting_approval"}
+
+    def request_portfolio_publication_approval(
+        self, portfolio_id: int, *, platform_name: str, variant_summary: str = ""
+    ) -> dict[str, Any]:
+        payload = {
+            "portfolio_id": portfolio_id,
+            "platform_name": platform_name,
+            "variant_summary": variant_summary,
+        }
+        content_hash = compute_content_hash(payload)
+        approval_id = self.ctx.db.create_approval(
+            entity_type="portfolio",
+            entity_id=portfolio_id,
+            action="portfolio_publication",
+            requested_by=self.name,
+            notes=f"Publish DEMO PROJECT portfolio {portfolio_id} to {platform_name}.",
+            content_payload=payload,
+            content_hash=content_hash,
+        )
+        return {"approval_id": approval_id, "content_hash": content_hash, "status": "awaiting_approval"}
 
     def register_account(
         self,
@@ -140,6 +259,7 @@ class AccountManagementAgent(BaseAgent):
             payload={
                 "success": True,
                 "profile_configured": profile is not None,
+                "profile_completeness": self.analyze_profile_completeness(profile) if profile else None,
                 "truthful_profile_ready": profile_payload is not None,
                 "approved_accounts_count": len(accounts),
                 "newly_registered_ids": registered_ids,

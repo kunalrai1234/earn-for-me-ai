@@ -16,6 +16,8 @@ def classify_message_intent(body: str) -> tuple[str, bool]:
     lowered = body.lower()
     if any(w in lowered for w in ("telegram", "whatsapp", "pay off platform", "crypto", "deposit")):
         return "off_platform_red_flag", True
+    if any(w in lowered for w in ("discount", "lower price", "change budget", "extra scope", "add more", "reduce fee", "price change")):
+        return "scope_price_change", True
     if any(w in lowered for w in ("awarded", "offer", "contract", "hire you", "send contract")):
         return "award_offer", True
     if any(w in lowered for w in ("interview", "call", "availability", "when can you start")):
@@ -23,6 +25,16 @@ def classify_message_intent(body: str) -> tuple[str, bool]:
     if any(w in lowered for w in ("?", "clarify", "sample", "format", "column", "deadline", "cost")):
         return "clarification_question", True
     return "general", True
+
+
+SENSITIVE_INTENT_ACTIONS: dict[str, str] = {
+    "award_offer": "contract_acceptance",
+    "scope_price_change": "scope_price_change",
+    "off_platform_red_flag": "client_commitment",
+    "interview_invite": "client_commitment",
+    "clarification_question": "client_commitment",
+    "general": "client_commitment",
+}
 
 
 class ProposalAgent(BaseAgent):
@@ -80,19 +92,25 @@ class ProposalAgent(BaseAgent):
     ) -> str:
         req_bullets = "\n".join(f"- {r}" for r in requirements[:3]) or f"- Complete {job_row['title']} accurately"
         portfolio_note = (
-            f"Verified relevant work: {', '.join(matched_portfolio)}."
+            f"Relevant sample work: {', '.join(matched_portfolio)} (demonstrated sample)."
             if matched_portfolio
-            else "I can validate a small sample slice of your dataset up front to confirm exact formatting."
+            else "Sample work: I can prepare a small labeled DEMO PROJECT slice of your dataset up front to confirm exact formatting."
         )
+        delivery_days = max(1, int(job_row.get("deadline_days", 2)))
+        first_req = requirements[0] if requirements else job_row["title"]
         return (
             f"Hello {job_row.get('client_name', 'there')},\n\n"
-            f"I examined your requirements for \"{job_row['title']}\" and can deliver this cleanly using "
-            f"{', '.join(matched_skills)}:\n{req_bullets}\n\n"
-            f"As {profile.headline} with {profile.experience_years:.1f} years of verified experience, "
-            f"every deliverable goes through automated validation checks (missing values, duplicates, "
-            f"and formula integrity) before handoff. {portfolio_note}\n\n"
-            f"Proposed quote: ${proposed_price:.2f} ({job_row.get('budget_type', 'fixed')}) with delivery "
-            f"within {max(1, int(job_row.get('deadline_days', 2)))} day(s).\n\n"
+            f"I reviewed your project \"{job_row['title']}\" and specifically noted the need to handle: {first_req}.\n\n"
+            f"Key Requirements Understood:\n{req_bullets}\n\n"
+            f"Demonstrated Capabilities: {', '.join(matched_skills)} "
+            f"({profile.headline}, {profile.experience_years:.1f} years verified experience).\n\n"
+            f"Execution Plan:\n"
+            f"1. Inspect input schema and edge cases.\n"
+            f"2. Process and transform deliverables cleanly using {', '.join(matched_skills[:2])}.\n"
+            f"3. Run automated QA validation for missing values, duplicates, and formula accuracy.\n\n"
+            f"{portfolio_note}\n\n"
+            f"Quote & Timeline: ${proposed_price:.2f} ({job_row.get('budget_type', 'fixed')}) with delivery in {delivery_days} day(s).\n\n"
+            f"Clarification question: Are there specific column headers, date formats, or template styles you want preserved?\n\n"
             f"Best regards,\n{profile.full_name}"
         )
 
@@ -156,6 +174,7 @@ class ProposalAgent(BaseAgent):
                 raise FabricationDetectedError("; ".join(issues))
 
             account = accounts_by_plat.get(int(job_row["platform_id"]))
+            existing_for_job = [p for p in self.ctx.db.list_proposals() if int(p["job_id"]) == job_id and p["approval_status"] != "rejected"]
             pid = self.ctx.db.create_proposal(
                 Proposal(
                     job_id=job_id,
@@ -169,6 +188,15 @@ class ProposalAgent(BaseAgent):
                     approval_status=ApprovalStatus.PENDING.value,
                 )
             )
+            if not existing_for_job:
+                self.ctx.db.create_approval(
+                    entity_type="proposal",
+                    entity_id=pid,
+                    action="job_application",
+                    requested_by=self.name,
+                    notes=f"Proposal draft for '{job_row['title']}' (${proposed_price:.2f}).",
+                    content_payload={"job_id": job_id, "cover_letter": cover_letter, "bid_amount_usd": proposed_price},
+                )
             created_ids.append(pid)
         return created_ids
 
@@ -189,6 +217,11 @@ class ProposalAgent(BaseAgent):
                 fallback = (
                     f"Thank you for selecting me for this project. I am ready to start as soon as the "
                     f"contract and source files are shared on the platform.\n\nBest regards,\n{profile_name}"
+                )
+            elif intent == "scope_price_change":
+                fallback = (
+                    f"Thank you for sharing the updated scope details. Before confirming any pricing or timeline "
+                    f"adjustment, let me review the added deliverables and send a revised quote.\n\nBest regards,\n{profile_name}"
                 )
             else:
                 fallback = (
@@ -219,6 +252,15 @@ class ProposalAgent(BaseAgent):
                     draft_reply=resp.text or fallback,
                     approval_status=ApprovalStatus.PENDING.value,
                 )
+            )
+            approval_action = SENSITIVE_INTENT_ACTIONS.get(intent, "client_commitment")
+            self.ctx.db.create_approval(
+                entity_type="client_message",
+                entity_id=mid,
+                action=approval_action,
+                requested_by=self.name,
+                notes=f"Client message reply ({intent}) requires human approval.",
+                content_payload={"message_id": mid, "intent": intent, "draft_reply": resp.text or fallback},
             )
             msg_ids.append(mid)
         return msg_ids

@@ -42,10 +42,12 @@ from .schemas import (
 )
 from .dedup import compute_job_fingerprint, is_external_mutating_action
 from ..security import (
+    ApprovalHashMismatchError,
     ApprovalRequiredError,
     DuplicateAccountError,
     UnconfirmedActionError,
     assert_no_plaintext_secrets,
+    compute_content_hash,
 )
 
 
@@ -530,6 +532,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     status TEXT NOT NULL DEFAULT 'pending',
     decided_by TEXT,
     notes TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    action_details_json TEXT NOT NULL DEFAULT '{}',
     requested_at TEXT NOT NULL,
     decided_at TEXT
 );
@@ -774,6 +778,14 @@ class DatabaseManager:
                 ):
                     if col_name not in pp_cols:
                         conn.execute(f"ALTER TABLE platform_policies ADD COLUMN {col_name} {col_def}")
+                app_cols = {r["name"] for r in conn.execute("PRAGMA table_info(approvals)").fetchall()}
+                if "content_hash" not in app_cols:
+                    conn.execute("ALTER TABLE approvals ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+                if "action_details_json" not in app_cols:
+                    conn.execute("ALTER TABLE approvals ADD COLUMN action_details_json TEXT NOT NULL DEFAULT '{}'")
+                prop_cols = {r["name"] for r in conn.execute("PRAGMA table_info(proposals)").fetchall()}
+                if "content_hash" not in prop_cols:
+                    conn.execute("ALTER TABLE proposals ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
                 aip_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_providers)").fetchall()}
                 for col_name, col_def in (
                     ("provider_type", "TEXT NOT NULL DEFAULT 'openai_compatible'"),
@@ -1616,22 +1628,52 @@ class DatabaseManager:
         approval = ApprovalStatus.APPROVED.value if approved else ApprovalStatus.REJECTED.value
         status = "approved" if approved else "rejected"
         with self.connect() as conn:
+            row = conn.execute(
+                "SELECT job_id, cover_letter, bid_amount_usd FROM proposals WHERE id = ?", (proposal_id,)
+            ).fetchone()
+            content_hash = (
+                compute_content_hash(
+                    {
+                        "job_id": int(row["job_id"]),
+                        "cover_letter": str(row["cover_letter"]),
+                        "bid_amount_usd": round(float(row["bid_amount_usd"]), 2),
+                    }
+                )
+                if row
+                else ""
+            )
             conn.execute(
                 """
-                UPDATE proposals SET approval_status = ?, status = ?, approved_by = ?, approved_at = ?
+                UPDATE proposals SET approval_status = ?, status = ?, approved_by = ?, approved_at = ?, content_hash = ?
                 WHERE id = ?
                 """,
-                (approval, status, actor, utc_now_iso(), proposal_id),
+                (approval, status, actor, utc_now_iso(), content_hash, proposal_id),
             )
-        self.log_audit(actor, f"proposal_{approval}", "proposal", proposal_id)
+        self.log_audit(actor, f"proposal_{approval}", "proposal", proposal_id, {"content_hash": content_hash})
 
     def mark_proposal_submitted(self, proposal_id: int, platform_confirmation_id: str) -> None:
         if not platform_confirmation_id or not platform_confirmation_id.strip():
             raise UnconfirmedActionError("Cannot mark proposal submitted without platform confirmation ID.")
         with self.connect() as conn:
-            row = conn.execute("SELECT approval_status FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+            row = conn.execute(
+                "SELECT job_id, cover_letter, bid_amount_usd, approval_status, content_hash FROM proposals WHERE id = ?",
+                (proposal_id,),
+            ).fetchone()
             if not row or row["approval_status"] != ApprovalStatus.APPROVED.value:
                 raise ApprovalRequiredError("Proposal must be approved by human before submission.")
+            stored_hash = str(row["content_hash"] or "")
+            if stored_hash:
+                current_hash = compute_content_hash(
+                    {
+                        "job_id": int(row["job_id"]),
+                        "cover_letter": str(row["cover_letter"]),
+                        "bid_amount_usd": round(float(row["bid_amount_usd"]), 2),
+                    }
+                )
+                if current_hash != stored_hash:
+                    raise ApprovalHashMismatchError(
+                        "Proposal content was modified after human approval; re-approval is required before submission."
+                    )
             conn.execute(
                 """
                 UPDATE proposals SET status = 'submitted', approval_status = 'executed',
@@ -2856,16 +2898,67 @@ class DatabaseManager:
         action: str,
         requested_by: str,
         notes: str = "",
+        content_payload: dict[str, Any] | str | None = None,
+        content_hash: str = "",
     ) -> int:
+        resolved_hash = content_hash or compute_content_hash(content_payload)
+        details_json = (
+            json.dumps(content_payload if isinstance(content_payload, dict) else {"summary": content_payload})
+            if content_payload is not None
+            else "{}"
+        )
         with self.connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO approvals (entity_type, entity_id, action, requested_by, status, notes, requested_at)
-                VALUES (?, ?, ?, ?, 'pending', ?, ?)
+                INSERT INTO approvals (
+                    entity_type, entity_id, action, requested_by, status, notes,
+                    content_hash, action_details_json, requested_at
+                )
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                 """,
-                (entity_type, str(entity_id), action, requested_by, notes, utc_now_iso()),
+                (entity_type, str(entity_id), action, requested_by, notes, resolved_hash, details_json, utc_now_iso()),
             )
             return int(cur.lastrowid)
+
+    def verify_approval_for_action(
+        self,
+        *,
+        entity_type: str,
+        entity_id: str | int,
+        action: str,
+        content_payload: dict[str, Any] | str | None = None,
+        approval_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Verify an active human approval exists AND matches the payload content hash."""
+        with self.connect() as conn:
+            if approval_id is not None:
+                row = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM approvals
+                    WHERE entity_type = ? AND entity_id = ? AND action = ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (entity_type, str(entity_id), action),
+                ).fetchone()
+        if not row:
+            raise ApprovalRequiredError(
+                f"No approval record found for {entity_type}:{entity_id} action='{action}'."
+            )
+        rec = dict(row)
+        if rec["status"] != "approved":
+            raise ApprovalRequiredError(
+                f"Action '{action}' on {entity_type}:{entity_id} has status='{rec['status']}'; approval required."
+            )
+        stored_hash = str(rec.get("content_hash") or "")
+        if stored_hash and content_payload is not None:
+            actual_hash = compute_content_hash(content_payload)
+            if actual_hash != stored_hash:
+                raise ApprovalHashMismatchError(
+                    f"Content hash mismatch for approval {rec['id']} ({action}); re-approval required."
+                )
+        return rec
 
     def resolve_approval(
         self,

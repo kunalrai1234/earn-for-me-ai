@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 from typing import TYPE_CHECKING, Any
@@ -60,8 +61,43 @@ class CaptchaOrVerificationRequired(RuntimeError):
     """Raised when a platform presents CAPTCHA or identity verification; requires human handoff."""
 
 
+GATED_APPROVAL_ACTIONS: frozenset[str] = frozenset(
+    {
+        "account_registration",
+        "identity_verification",
+        "profile_publication",
+        "portfolio_publication",
+        "job_application",
+        "client_commitment",
+        "contract_acceptance",
+        "scope_price_change",
+        "final_delivery",
+        "financial_transaction",
+        "paid_subscription",
+        "paid_cloud_resource",
+        "sensitive_data_transfer",
+        "production_skill_activation",
+    }
+)
+
+
+def compute_content_hash(payload: dict[str, Any] | str | None) -> str:
+    """Canonical SHA-256 content hash binding human approvals to exact payload versions."""
+    if payload is None:
+        return ""
+    if isinstance(payload, str):
+        serialized = payload
+    else:
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 class ApprovalRequiredError(RuntimeError):
     """Raised when an action requires explicit human approval before execution."""
+
+
+class ApprovalHashMismatchError(ApprovalRequiredError):
+    """Raised when approved content was modified after approval, invalidating prior approval."""
 
 
 class FabricationDetectedError(SecurityViolationError):
