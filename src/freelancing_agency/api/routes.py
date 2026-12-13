@@ -19,6 +19,7 @@ from ..cost_control import (
     verify_cloud_deploy_approval,
 )
 from ..database.schemas import AIProviderRecord
+from ..workers.oracle_worker import detect_system_resources, evaluate_oracle_always_free_profile
 from ..orchestrator.manager import MainManagerAgent
 from ..orchestrator.task_queue import PersistentTaskQueue
 from .auth import DashboardAuthManager, DashboardUnauthorizedError
@@ -405,6 +406,11 @@ def build_api_router(context: AgentContext, manager: MainManagerAgent) -> APIRou
                 },
                 "cost_disclosure": build_pre_deploy_cost_disclosure(),
                 "deploy_approved": verify_cloud_deploy_approval(context.db),
+                "oracle_profile": evaluate_oracle_always_free_profile(
+                    **(lambda r: {"arch": r["arch"], "cpu_count": r["cpu_count"], "total_ram_mb": r["total_ram_mb"]})(
+                        detect_system_resources()
+                    )
+                ),
                 "workers": [w.model_dump() for w in context.db.list_workers()],
             }
         )

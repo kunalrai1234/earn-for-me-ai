@@ -1,0 +1,95 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: earn_for_me_ai
+      POSTGRES_USER: agency
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agency -d earn_for_me_ai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgresql://agency:${POSTGRES_PASSWORD}@postgres:5432/earn_for_me_ai
+      AGENCY_WORKER_ENV: oracle_free
+      AGENCY_EXECUTION_MODE: ${AGENCY_EXECUTION_MODE:-FREE_FIRST}
+      AGENCY_DISCOVERY_INTERVAL_SECONDS: "1800"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - agency_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  oracle-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "freelancing_agency.workers.oracle_worker", "--poll-seconds", "15"]
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://agency:${POSTGRES_PASSWORD}@postgres:5432/earn_for_me_ai
+      AGENCY_WORKER_ENV: oracle_free
+      AGENCY_EXECUTION_MODE: ${AGENCY_EXECUTION_MODE:-FREE_FIRST}
+      AGENCY_CONTROL_PLANE_ROLE: worker
+    volumes:
+      - agency_data:/app/data
+
+  omniroute:
+    image: ghcr.io/diegosouzapw/omniroute:latest
+    profiles: ["omniroute"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:20128:20128"
+    volumes:
+      - omniroute_data:/app/data
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ORACLE_DOMAIN: ${ORACLE_DOMAIN:-localhost}
+    volumes:
+      - ./infrastructure/oracle/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_data:
+  agency_data:
+  omniroute_data:
+  caddy_data:
+  caddy_config:

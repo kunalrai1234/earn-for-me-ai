@@ -1,0 +1,20 @@
+[Unit]
+Description=Earn for Me AI Persistent Oracle Worker (Native ARM64/AMD64)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/earn-for-me-ai
+EnvironmentFile=-/opt/earn-for-me-ai/.env
+Environment=AGENCY_WORKER_ENV=oracle_free
+Environment=AGENCY_CONTROL_PLANE_ROLE=worker
+ExecStart=/opt/earn-for-me-ai/.venv/bin/python -m freelancing_agency.workers.oracle_worker --poll-seconds 15
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
