@@ -14,6 +14,8 @@ from ..database.schemas import (
     SkillMaturityLevel,
     SkillRecord,
 )
+from ..security import SecurityViolationError
+from ..skills.sandbox import SandboxSecurityError, audit_skill_source
 from .base import BaseAgent
 from .skill_discovery import CATEGORY_SKILL_CATALOG
 
@@ -314,12 +316,19 @@ class SkillBuilderAgent(BaseAgent):
         existing = self.ctx.db.get_skill(sid)
         version = _bump_patch_version(existing.version) if existing else "1.0.0"
 
-        lib_root = self.ctx.config.skills_library_dir or Path("src/freelancing_agency/skills/library")
-        version_dir = lib_root / sid / f"v{version}"
+        lib_root = (self.ctx.config.skills_library_dir or Path("src/freelancing_agency/skills/library")).resolve()
+        version_dir = (lib_root / sid / f"v{version}").resolve()
+        if not version_dir.is_relative_to(lib_root):
+            raise SecurityViolationError(
+                f"Skill path '{version_dir}' escapes approved skills_library_dir '{lib_root}'; core modification blocked."
+            )
         practice_dir = version_dir / "practice_inputs"
         practice_dir.mkdir(parents=True, exist_ok=True)
 
         bundle = _render_skill_bundle(category, sid, sname, version)
+        violations = audit_skill_source(bundle["skill_code"], allowed_root=version_dir)
+        if violations:
+            raise SandboxSecurityError("; ".join(violations))
 
         # Steps 1, 4, 5: Research, learning plan & study documentation
         learning_plan = {
@@ -475,6 +484,7 @@ class SkillBuilderAgent(BaseAgent):
             action="approve_service_launch_and_portfolio",
             requested_by=self.name,
             notes=f"New {rec.maturity_label} service ready for user approval: ${recommended_price:.2f}",
+            content_payload=launch_proposal,
         )
         return {"approval_id": approval_id, "portfolio_id": portfolio_id, **launch_proposal}
 

@@ -435,40 +435,16 @@ class MainManagerAgent(BaseAgent):
 
         raise ValueError(f"Unhandled command: {cmd}")
 
-    def _create_local_demo_portfolio_sample(self, run_id: str) -> dict[str, Any]:
+    def _create_local_demo_portfolio_sample(
+        self, run_id: str, *, category: str = "excel_data_cleaning", platform_variant: str = "general"
+    ) -> dict[str, Any]:
         """Generate an honest local DEMO PROJECT portfolio sample gated behind approval."""
-        sample_dir = self.ctx.config.deliverables_dir / "portfolio_samples" / run_id
-        sample_dir.mkdir(parents=True, exist_ok=True)
-        readme_file = sample_dir / "DEMO_PROJECT_README.md"
-        readme_file.write_text(
-            "# DEMO PROJECT - Local Portfolio Sample\n\n"
-            "Prepared locally using agency automation tools.\n"
-            "Disclosed honestly as a demonstration sample (not a paid external client engagement).\n",
-            encoding="utf-8",
-        )
-        portfolio_id = self.ctx.db.save_portfolio_project(
-            category="excel_automation",
-            title="Excel & Data Automation Showcase (DEMO PROJECT)",
-            description="Local demonstration portfolio sample prepared for user review prior to publishing.",
-            tools_used=["python", "openpyxl", "pandas"],
-            output_dir=str(sample_dir),
-            platform_variant="general",
-            label="DEMO PROJECT",
-            approval_status="pending",
-        )
-        approval_id = self.request_approval(
-            entity_type="portfolio",
-            entity_id=str(portfolio_id),
-            action="build_demo_portfolio",
-            notes="Local DEMO PROJECT sample prepared; awaiting approval before external publishing.",
-        )
-        return {
-            "approval_id": approval_id,
-            "portfolio_id": portfolio_id,
-            "output_dir": str(sample_dir),
-            "status": "awaiting_approval",
-            "message": "Local DEMO PROJECT portfolio sample created and queued for approval before publishing.",
-        }
+        from ..portfolio import SharedPortfolioGenerator
+
+        gen = SharedPortfolioGenerator(self.ctx.config, self.ctx.db)
+        res = gen.generate_sample(category, platform_variant=platform_variant)
+        res["message"] = "Local DEMO PROJECT portfolio sample created with preview & QA report; awaiting approval."
+        return res
 
     def health_check(self) -> dict[str, Any]:
         """Verify database, Firestore shared state, registered 11 agents, and budget health."""
