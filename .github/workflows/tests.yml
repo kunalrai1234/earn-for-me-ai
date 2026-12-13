@@ -21,5 +21,13 @@ jobs:
           pip install --no-deps -e .
       - name: Run unit, integration, security, and end-to-end tests
         run: pytest -v
-      - name: Compile Streamlit dashboard
-        run: python -m py_compile dashboard/app.py
+      - name: Verify Python dashboard & API compilation
+        run: python -m py_compile src/freelancing_agency/api/app.py dashboard/app.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build React/TypeScript PWA Dashboard
+        working-directory: apps/dashboard
+        run: |
+          npm ci
+          npm run build

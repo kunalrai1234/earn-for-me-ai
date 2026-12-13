@@ -120,7 +120,14 @@ class ColabSessionRunner:
                 str(params.get("category", "excel_dashboards")),
                 platform_variant=str(params.get("platform_variant", "general")),
             )
-            artifacts = [p for p in (out.get("output_path"), out.get("preview_path")) if p]
+            artifacts = [
+                p
+                for p in (
+                    out.get("output_file") or out.get("output_path"),
+                    out.get("preview_image") or out.get("preview_path"),
+                )
+                if p
+            ]
         elif kind in {"practice_project", "data_analysis", "file_processing"}:
             out_dir = self.ctx.config.deliverables_dir / "colab_practice" / self.session_id
             out_dir.mkdir(parents=True, exist_ok=True)

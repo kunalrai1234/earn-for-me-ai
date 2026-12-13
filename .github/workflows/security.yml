@@ -20,11 +20,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install --no-deps -e .
-      - name: Run security test suite
-        run: pytest tests/security -v
-      - name: Verify no plaintext .env or credentials committed
+      - name: Run security and Phase 10/14 compliance tests
+        run: pytest tests/security tests/unit/test_phase6_browser_and_local_worker.py tests/unit/test_phase7_sandbox_and_portfolio.py -v
+      - name: Verify no plaintext .env, DB, or private keys committed
         run: |
-          if [ -f ".env" ]; then
-            echo "ERROR: .env file must never be committed."
+          if [ -f ".env" ] || [ -f "data/agency.db" ]; then
+            echo "ERROR: .env or runtime agency.db must never be committed."
             exit 1
           fi
+          ! grep -rnE "AIza[0-9A-Za-z_-]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY" src/ scripts/ infrastructure/
