@@ -437,3 +437,34 @@ class AgentStatusSnapshot(BaseModel):
     active_task_id: str = ""
     last_run_at: str = Field(default_factory=utc_now_iso)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AIProviderRecord(BaseModel):
+    provider_id: str
+    provider_name: str
+    provider_type: str = "openai_compatible"  # omniroute | gemini | openai | anthropic | openrouter | deepseek | groq | ollama | custom_openai
+    base_url: str = ""
+    is_free_tier: bool = True
+    enabled: bool = True
+    priority_rank: int = 100
+    supports_tools: bool = True
+    supports_streaming: bool = True
+    supports_structured_output: bool = True
+    discovered_models: list[str] = Field(default_factory=list)
+    combos: list[str] = Field(default_factory=list)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class AIUsageRecord(BaseModel):
+    id: int | None = None
+    provider_id: str
+    model_name: str
+    agent_name: str = ""
+    task_complexity: str = "standard"
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    success: bool = True
+    error_info: str = ""
+    created_at: str = Field(default_factory=utc_now_iso)

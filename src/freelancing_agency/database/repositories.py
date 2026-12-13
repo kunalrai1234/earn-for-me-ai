@@ -14,6 +14,8 @@ from .schemas import (
     AgentTask,
     ApprovalStatus,
     ApprovedAccount,
+    AIProviderRecord,
+    AIUsageRecord,
     ClientMessage,
     ControlPlaneLease,
     CostEntry,
@@ -602,10 +604,16 @@ CREATE TABLE IF NOT EXISTS agent_status (
 CREATE TABLE IF NOT EXISTS ai_providers (
     provider_id TEXT PRIMARY KEY,
     provider_name TEXT NOT NULL,
+    provider_type TEXT NOT NULL DEFAULT 'openai_compatible',
     base_url TEXT NOT NULL DEFAULT '',
     is_free_tier INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
     priority_rank INTEGER NOT NULL DEFAULT 100,
+    supports_tools INTEGER NOT NULL DEFAULT 1,
+    supports_streaming INTEGER NOT NULL DEFAULT 1,
+    supports_structured_output INTEGER NOT NULL DEFAULT 1,
+    discovered_models_json TEXT NOT NULL DEFAULT '[]',
+    combos_json TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
 
@@ -613,10 +621,14 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider_id TEXT NOT NULL,
     model_name TEXT NOT NULL,
+    agent_name TEXT NOT NULL DEFAULT '',
+    task_complexity TEXT NOT NULL DEFAULT 'standard',
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
     latency_ms REAL NOT NULL DEFAULT 0.0,
+    success INTEGER NOT NULL DEFAULT 1,
+    error_info TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -731,6 +743,26 @@ class DatabaseManager:
                 job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
                 if "fingerprint" not in job_cols:
                     conn.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+                aip_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_providers)").fetchall()}
+                for col_name, col_def in (
+                    ("provider_type", "TEXT NOT NULL DEFAULT 'openai_compatible'"),
+                    ("supports_tools", "INTEGER NOT NULL DEFAULT 1"),
+                    ("supports_streaming", "INTEGER NOT NULL DEFAULT 1"),
+                    ("supports_structured_output", "INTEGER NOT NULL DEFAULT 1"),
+                    ("discovered_models_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("combos_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ):
+                    if col_name not in aip_cols:
+                        conn.execute(f"ALTER TABLE ai_providers ADD COLUMN {col_name} {col_def}")
+                aiu_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_usage)").fetchall()}
+                for col_name, col_def in (
+                    ("agent_name", "TEXT NOT NULL DEFAULT ''"),
+                    ("task_complexity", "TEXT NOT NULL DEFAULT 'standard'"),
+                    ("success", "INTEGER NOT NULL DEFAULT 1"),
+                    ("error_info", "TEXT NOT NULL DEFAULT ''"),
+                ):
+                    if col_name not in aiu_cols:
+                        conn.execute(f"ALTER TABLE ai_usage ADD COLUMN {col_name} {col_def}")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
@@ -3003,4 +3035,159 @@ class DatabaseManager:
         }
         dest.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
         return dest
+
+    # ------------------------------------------------------------------
+    # Multi-Provider AI Gateway Persistence (Phase 3)
+    # ------------------------------------------------------------------
+    def upsert_ai_provider(self, provider: AIProviderRecord) -> AIProviderRecord:
+        now_iso = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_providers (
+                    provider_id, provider_name, provider_type, base_url, is_free_tier,
+                    enabled, priority_rank, supports_tools, supports_streaming,
+                    supports_structured_output, discovered_models_json, combos_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(provider_id) DO UPDATE SET
+                    provider_name = excluded.provider_name,
+                    provider_type = excluded.provider_type,
+                    base_url = excluded.base_url,
+                    is_free_tier = excluded.is_free_tier,
+                    enabled = excluded.enabled,
+                    priority_rank = excluded.priority_rank,
+                    supports_tools = excluded.supports_tools,
+                    supports_streaming = excluded.supports_streaming,
+                    supports_structured_output = excluded.supports_structured_output,
+                    discovered_models_json = excluded.discovered_models_json,
+                    combos_json = excluded.combos_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    provider.provider_id,
+                    provider.provider_name,
+                    provider.provider_type,
+                    provider.base_url,
+                    int(provider.is_free_tier),
+                    int(provider.enabled),
+                    provider.priority_rank,
+                    int(provider.supports_tools),
+                    int(provider.supports_streaming),
+                    int(provider.supports_structured_output),
+                    json.dumps(provider.discovered_models),
+                    json.dumps(provider.combos),
+                    now_iso,
+                ),
+            )
+        provider.updated_at = now_iso
+        return provider
+
+    def list_ai_providers(self, enabled_only: bool = False) -> list[AIProviderRecord]:
+        with self.connect() as conn:
+            if enabled_only:
+                rows = conn.execute(
+                    "SELECT * FROM ai_providers WHERE enabled = 1 ORDER BY priority_rank ASC, provider_id ASC"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM ai_providers ORDER BY priority_rank ASC, provider_id ASC"
+                ).fetchall()
+            out: list[AIProviderRecord] = []
+            for r in rows:
+                keys = set(r.keys()) if hasattr(r, "keys") else set()
+                out.append(
+                    AIProviderRecord(
+                        provider_id=str(r["provider_id"]),
+                        provider_name=str(r["provider_name"]),
+                        provider_type=str(r["provider_type"]) if "provider_type" in keys else "openai_compatible",
+                        base_url=str(r["base_url"]),
+                        is_free_tier=bool(r["is_free_tier"]),
+                        enabled=bool(r["enabled"]),
+                        priority_rank=int(r["priority_rank"]),
+                        supports_tools=bool(r["supports_tools"]) if "supports_tools" in keys else True,
+                        supports_streaming=bool(r["supports_streaming"]) if "supports_streaming" in keys else True,
+                        supports_structured_output=(
+                            bool(r["supports_structured_output"]) if "supports_structured_output" in keys else True
+                        ),
+                        discovered_models=json.loads(r["discovered_models_json"]) if "discovered_models_json" in keys else [],
+                        combos=json.loads(r["combos_json"]) if "combos_json" in keys else [],
+                        updated_at=str(r["updated_at"]),
+                    )
+                )
+            return out
+
+    def record_ai_usage(self, usage: AIUsageRecord) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO ai_usage (
+                    provider_id, model_name, agent_name, task_complexity,
+                    prompt_tokens, completion_tokens, estimated_cost_usd,
+                    latency_ms, success, error_info, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    usage.provider_id,
+                    usage.model_name,
+                    usage.agent_name,
+                    usage.task_complexity,
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
+                    usage.estimated_cost_usd,
+                    usage.latency_ms,
+                    int(usage.success),
+                    usage.error_info[:400],
+                    usage.created_at,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_ai_usage(self, limit: int = 100) -> list[AIUsageRecord]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM ai_usage ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            out: list[AIUsageRecord] = []
+            for r in rows:
+                keys = set(r.keys()) if hasattr(r, "keys") else set()
+                out.append(
+                    AIUsageRecord(
+                        id=int(r["id"]),
+                        provider_id=str(r["provider_id"]),
+                        model_name=str(r["model_name"]),
+                        agent_name=str(r["agent_name"]) if "agent_name" in keys else "",
+                        task_complexity=str(r["task_complexity"]) if "task_complexity" in keys else "standard",
+                        prompt_tokens=int(r["prompt_tokens"]),
+                        completion_tokens=int(r["completion_tokens"]),
+                        estimated_cost_usd=float(r["estimated_cost_usd"]),
+                        latency_ms=float(r["latency_ms"]),
+                        success=bool(r["success"]) if "success" in keys else True,
+                        error_info=str(r["error_info"]) if "error_info" in keys else "",
+                        created_at=str(r["created_at"]),
+                    )
+                )
+            return out
+
+    def get_provider_performance_stats(self) -> dict[str, dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT provider_id,
+                       COUNT(*) AS total_calls,
+                       SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) AS ok_calls,
+                       AVG(latency_ms) AS avg_latency_ms,
+                       SUM(estimated_cost_usd) AS total_cost_usd
+                FROM ai_usage
+                GROUP BY provider_id
+                """
+            ).fetchall()
+            stats: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                total = int(r["total_calls"] or 0)
+                ok = int(r["ok_calls"] or 0)
+                stats[str(r["provider_id"])] = {
+                    "total_calls": total,
+                    "success_rate": round(ok / total, 4) if total else 1.0,
+                    "avg_latency_ms": round(float(r["avg_latency_ms"] or 0.0), 2),
+                    "total_cost_usd": round(float(r["total_cost_usd"] or 0.0), 6),
+                }
+            return stats
 

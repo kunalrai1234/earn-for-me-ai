@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+from ..ai_gateway import GatewayGeminiBridge
 from ..database.schemas import AgentMessage, AgentTask, ApprovalStatus, ClientMessage, Proposal, UserProfile
 from ..security import FabricationDetectedError, verify_proposal_grounding
 from .base import BaseAgent
@@ -131,7 +132,8 @@ class ProposalAgent(BaseAgent):
                 f"Proposed Price USD: {proposed_price}\n"
                 "Return JSON with keys: cover_letter (string), estimated_delivery_days (integer)."
             )
-            parsed, _resp = self.ctx.gemini.generate_json(
+            llm = GatewayGeminiBridge(self.ctx.ai_gateway, self.name) if self.ctx.ai_gateway is not None else self.ctx.gemini
+            parsed, _resp = llm.generate_json(
                 prompt,
                 system_instruction="You write truthful, personalized freelance proposals.",
                 fallback_fn=lambda l=fallback_letter, d=delivery_days: {
@@ -198,7 +200,8 @@ class ProposalAgent(BaseAgent):
                 "Draft a concise, truthful client reply pending human approval.\n"
                 f"Client message: {body}\nIntent: {intent}\nFreelancer: {profile_name}\n"
             )
-            resp = self.ctx.gemini.generate_text(
+            llm = GatewayGeminiBridge(self.ctx.ai_gateway, self.name) if self.ctx.ai_gateway is not None else self.ctx.gemini
+            resp = llm.generate_text(
                 prompt,
                 system_instruction="Draft polite platform-compliant client replies.",
                 fast=True,

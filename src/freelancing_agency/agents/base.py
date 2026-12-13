@@ -24,6 +24,7 @@ class AgentContext:
     gemini: GeminiClient
     secrets: SecretStore
     run_id: str = ""
+    ai_gateway: Any = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
 

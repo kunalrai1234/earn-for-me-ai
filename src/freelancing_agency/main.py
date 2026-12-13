@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .agents.account_agent import AccountManagementAgent
 from .agents.base import AgentContext
+from .ai_gateway import AIGateway
 from .config import AgencyConfig
 from .database.repositories import DatabaseManager
 from .integrations.gemini import GeminiClient
@@ -30,7 +31,15 @@ def build_context(config: AgencyConfig | None = None) -> AgentContext:
         retry_base_delay=cfg.retry_base_delay_seconds,
         secret_store=secrets,
     )
-    return AgentContext(config=cfg, db=db, gemini=gemini, secrets=secrets, run_id=f"run_{uuid.uuid4().hex[:10]}")
+    gateway = AIGateway(cfg, db, secrets, gemini_client=gemini)
+    return AgentContext(
+        config=cfg,
+        db=db,
+        gemini=gemini,
+        secrets=secrets,
+        run_id=f"run_{uuid.uuid4().hex[:10]}",
+        ai_gateway=gateway,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -17,6 +17,7 @@ from ..agents.skill_builder import SkillBuilderAgent
 from ..agents.skill_discovery import SkillDiscoveryAgent
 from ..agents.skill_validator import SkillValidatorAgent
 from ..agents.work_execution import WorkExecutionAgent
+from ..ai_gateway import AIGateway
 from ..cost_control import CostController
 from ..database.schemas import AgentMessage, AgentTask, DailyReport
 from ..integrations.browser import BrowserAutomationAdapter
@@ -41,6 +42,7 @@ class MainManagerAgent(BaseAgent):
         # Keep `.bus` alias for seamless compatibility
         self.bus = self.router
         self.control_plane = ControlPlane(ctx.config, ctx.db)
+        self.ai_gateway = ctx.ai_gateway or AIGateway(ctx.config, ctx.db, ctx.secrets, gemini_client=ctx.gemini)
 
         for agent in (
             self,
@@ -107,6 +109,8 @@ class MainManagerAgent(BaseAgent):
             "COMPLETE PENDING PROJECTS",
             "SWITCH EXECUTION MODE",
             "EMERGENCY STOP",
+            "SET PRIMARY AI PROVIDER",
+            "SET AI ROUTING MODE",
         }
         if cleaned in exact_commands:
             return cleaned
@@ -120,6 +124,8 @@ class MainManagerAgent(BaseAgent):
         low = cleaned.lower()
         rules: list[tuple[tuple[str, ...], str]] = [
             (("emergency stop", "kill switch", "panic stop"), "EMERGENCY STOP"),
+            (("primary provider banao", "primary provider", "set ai provider"), "SET PRIMARY AI PROVIDER"),
+            (("routing mode", "ai mode"), "SET AI ROUTING MODE"),
             (("switch execution mode", "execution mode", "switch mode"), "SWITCH EXECUTION MODE"),
             (("stop all operations", "stop earning", "stop operations", "shut down", "stop agency", "band karo", "sab band"), "STOP EARNING"),
             (("pause", "hold on", "take a break", "ruko", "rok do"), "PAUSE"),
@@ -391,6 +397,29 @@ class MainManagerAgent(BaseAgent):
             target_mode = target_mode or self.control_plane.get_execution_mode()
             return {"command": cmd, **self.control_plane.set_execution_mode(str(target_mode))}
 
+        if cmd == "SET PRIMARY AI PROVIDER":
+            target_pid = kwargs.get("provider_id")
+            if not target_pid:
+                low_raw = raw_command.lower()
+                for pid in ("omniroute", "gemini", "groq", "openrouter", "ollama", "openai", "anthropic", "deepseek"):
+                    if pid in low_raw:
+                        target_pid = pid
+                        break
+            target_pid = str(target_pid or "omniroute")
+            updated = self.ai_gateway.set_primary_provider(target_pid)
+            return {"command": cmd, "primary_provider": updated.model_dump()}
+
+        if cmd == "SET AI ROUTING MODE":
+            mode = kwargs.get("mode")
+            if not mode:
+                low_raw = raw_command.lower()
+                for cand in ("free_first", "balanced", "high_quality", "manual"):
+                    if cand in low_raw or cand.replace("_", " ") in low_raw:
+                        mode = cand
+                        break
+            applied = self.ai_gateway.set_routing_mode(str(mode or "free_first"))
+            return {"command": cmd, "ai_routing_mode": applied}
+
         if cmd == "COMPLETE PENDING PROJECTS":
             executed: list[dict[str, Any]] = []
             for proj in self.ctx.db.list_projects():
@@ -462,6 +491,7 @@ class MainManagerAgent(BaseAgent):
             "within_budget": spend["within_budget"],
             "spend": spend,
             "control_plane": self.control_plane.get_status_overview(),
+            "ai_routing_mode": self.ai_gateway.get_routing_mode(),
         }
 
     def has_urgent_client_work(self) -> bool:
