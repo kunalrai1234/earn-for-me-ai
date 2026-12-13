@@ -159,6 +159,7 @@ class JobPosting(BaseModel):
     client_hire_rate: float = 0.0
     client_account_age_days: int = 0
     url: str = ""
+    fingerprint: str = ""
     status: str = "discovered"
     discovered_at: str = Field(default_factory=utc_now_iso)
 
@@ -363,7 +364,9 @@ class QueuedTask(BaseModel):
     target_env: str = "cloud"  # cloud | local
     assigned_agent: str
     payload: dict[str, Any] = Field(default_factory=dict)
-    status: str = "queued"  # queued | leased | completed | failed
+    idempotency_key: str | None = None
+    fencing_token: int = 0
+    status: str = "queued"  # queued | leased | completed | failed | needs_reconciliation
     lease_owner: str | None = None
     lease_expires_at: str | None = None
     attempt: int = 0
@@ -373,6 +376,16 @@ class QueuedTask(BaseModel):
     error_info: str = ""
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class TaskLease(BaseModel):
+    lease_id: str = Field(default_factory=lambda: new_id("lease"))
+    queue_id: str
+    worker_id: str
+    fencing_token: int = 1
+    acquired_at: str = Field(default_factory=utc_now_iso)
+    expires_at: str = Field(default_factory=utc_now_iso)
+    released_at: str | None = None
 
 
 class WorkerCheckpoint(BaseModel):

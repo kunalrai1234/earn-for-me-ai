@@ -11,10 +11,9 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from ..agents.base import AgentContext
 from ..database.schemas import WorkerCheckpoint, utc_now_iso
+from ..orchestrator.dedup import compute_discovery_schedule_key, is_external_mutating_action
 from ..orchestrator.manager import MainManagerAgent
-
-
-EXTERNAL_MUTATING_ACTIONS = {"submit_proposal", "send_message", "finalize_delivery", "submit_application"}
+from ..orchestrator.task_queue import PersistentTaskQueue
 
 
 class LocalAgencyRunner:
@@ -24,6 +23,7 @@ class LocalAgencyRunner:
         self.ctx = ctx
         self.worker_id = worker_id
         self.manager = MainManagerAgent(ctx)
+        self.queue = PersistentTaskQueue(ctx.db, lease_seconds=ctx.config.task_lease_seconds)
         self.scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
         self._scheduler_started = False
 
@@ -31,6 +31,7 @@ class LocalAgencyRunner:
         """Recover safely after shutdown/crash/disconnect without duplicating external submissions."""
         reconciled_ids: list[str] = []
         requeued_ids: list[str] = []
+        now = utc_now_iso()
 
         with self.ctx.db.connect() as conn:
             interrupted_tasks = conn.execute(
@@ -38,8 +39,7 @@ class LocalAgencyRunner:
             ).fetchall()
             for row in interrupted_tasks:
                 tid = row["task_id"]
-                action = str(row["action"]).lower()
-                if any(mut in action for mut in EXTERNAL_MUTATING_ACTIONS):
+                if is_external_mutating_action(str(row["action"])):
                     # Uncertain external action: mark failed/needs reconciliation rather than retrying blindly
                     conn.execute(
                         """
@@ -57,25 +57,38 @@ class LocalAgencyRunner:
                     )
                     requeued_ids.append(tid)
 
-            # Reclaim any orphaned leased queue tasks
+            # Reclaim any orphaned leased queue tasks cleanly via same reconciliation rules
             orphans = conn.execute(
                 "SELECT queue_id, task_type FROM task_queue WHERE status = 'leased'"
             ).fetchall()
             for qrow in orphans:
                 qid = qrow["queue_id"]
-                ttype = str(qrow["task_type"]).lower()
-                if any(mut in ttype for mut in EXTERNAL_MUTATING_ACTIONS):
+                if is_external_mutating_action(str(qrow["task_type"])):
                     conn.execute(
-                        "UPDATE task_queue SET status = 'failed', lease_owner = NULL, error_info = 'Needs external reconciliation' WHERE queue_id = ?",
-                        (qid,),
+                        """
+                        UPDATE task_queue
+                        SET status = 'needs_reconciliation', lease_owner = NULL, lease_expires_at = NULL,
+                            error_info = 'Interrupted during external action; reconcile before retry.',
+                            updated_at = ?
+                        WHERE queue_id = ?
+                        """,
+                        (now, qid),
                     )
                     reconciled_ids.append(qid)
                 else:
                     conn.execute(
-                        "UPDATE task_queue SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL WHERE queue_id = ?",
-                        (qid,),
+                        """
+                        UPDATE task_queue
+                        SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+                        WHERE queue_id = ?
+                        """,
+                        (now, qid),
                     )
                     requeued_ids.append(qid)
+                conn.execute(
+                    "UPDATE task_leases SET released_at = ? WHERE queue_id = ? AND released_at IS NULL",
+                    (now, qid),
+                )
 
         self.ctx.db.log_audit(
             "LocalAgencyRunner",
@@ -107,11 +120,18 @@ class LocalAgencyRunner:
             "message": "Main Manager initialized in standby mode. Issue START EARNING to begin discovery.",
         }
 
-    def run_30min_cycle(self) -> dict[str, Any]:
+    def run_30min_cycle(self, *, enforce_slot_dedup: bool = True) -> dict[str, Any]:
         """Execute scheduled 30-min job discovery, verification, proposals, work, and idle skill learning."""
         if self.manager.is_paused():
             self.save_checkpoint("paused")
             return {"status": "paused"}
+        if enforce_slot_dedup:
+            slot_qid, created = self.queue.enqueue_discovery_slot(
+                target_env=self.ctx.config.worker_environment,
+                interval_seconds=self.ctx.config.scheduled_discovery_interval_seconds,
+            )
+            if not created:
+                return {"status": "skipped_duplicate_interval", "queue_id": slot_qid}
         summary = self.manager.start_earning(auto_learn_skills=not self.manager.has_urgent_client_work())
         self.save_checkpoint("running", last_task_id=summary["run_id"])
         return summary

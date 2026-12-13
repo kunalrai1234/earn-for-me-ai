@@ -55,9 +55,47 @@ class AgencyRepository(Protocol):
     def set_worker_status(self, worker_id: str, status: str) -> None: ...
     def list_workers(self, environment: str | None = None) -> list[WorkerRegistration]: ...
 
-    # Core Entities
+    # Core Entities & Fenced Task Queue
     def create_task(self, task: AgentTask) -> None: ...
     def enqueue_task(self, qtask: QueuedTask) -> str: ...
+    def lease_next_task(
+        self, *, worker_id: str, target_env: str, lease_expires_at: str, queue_lane: str | None = None
+    ) -> QueuedTask | None: ...
+    def update_queued_task_checkpoint(
+        self,
+        queue_id: str,
+        checkpoint: dict[str, Any],
+        lease_expires_at: str,
+        *,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+    ) -> None: ...
+    def complete_queued_task(
+        self,
+        queue_id: str,
+        result: dict[str, Any],
+        *,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+    ) -> None: ...
+    def fail_queued_task(
+        self,
+        queue_id: str,
+        error_info: str,
+        *,
+        requeue: bool = False,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+        needs_reconciliation: bool = False,
+    ) -> None: ...
+    def reconcile_queued_task(
+        self,
+        queue_id: str,
+        *,
+        confirmed_completed: bool,
+        confirmation_ref: str = "",
+        actor: str = "human_owner",
+    ) -> QueuedTask: ...
     def upsert_platform(self, platform: Platform) -> int: ...
     def save_user_profile(self, profile: UserProfile) -> None: ...
     def get_user_profile(self) -> UserProfile | None: ...

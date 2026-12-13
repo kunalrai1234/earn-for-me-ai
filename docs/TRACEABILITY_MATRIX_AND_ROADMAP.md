@@ -68,9 +68,9 @@
 
 ## 4. Phased Implementation Roadmap (Phases 1–14)
 
-- **Phase 1 (Current):** Inspection, Traceability Matrix, `ExecutionMode` & 30m default alignment, `AgencyRepository` protocol, Control Plane (`ControlPlane` leader fencing, worker registry, emergency stop, backups), missing Section 12 schema tables, `MainManagerAgent` integration, unit/integration verification.
-- **Phase 2:** Authoritative `PersistentTaskQueue` upgrades: deterministic job fingerprints, fencing-token task leases, lease expiry & heartbeat sweeper, 30-min unified interval keys, external submission reconciliation.
-- **Phase 3:** Centralized Multi-Provider AI Gateway (`ai_gateway/`) with OmniRoute (`http://localhost:20128/v1` + dynamic model discovery), Direct Gemini, OpenAI/Anthropic/OpenRouter/DeepSeek/Groq/Ollama, routing modes, fallback chain, and INR 0 strict paid-provider guard.
+- **Phase 1 (Done):** Inspection, Traceability Matrix, `ExecutionMode` & 30m default alignment, `AgencyRepository` protocol, Control Plane (`ControlPlane` leader fencing, worker registry, emergency stop, backups), missing Section 12 schema tables, `MainManagerAgent` integration, unit/integration verification (`a534179`).
+- **Phase 2 (Done):** Deterministic job fingerprints (`jobfp_*`), action idempotency keys & unique DB constraints, 30-min unified discovery scheduling keys, fenced `task_leases` with `StaleFencingTokenError`, atomic multi-worker task claim, and uncertain external-action crash reconciliation (`needs_reconciliation`).
+- **Phase 3 (Next):** Centralized Multi-Provider AI Gateway (`ai_gateway/`) with OmniRoute (`http://localhost:20128/v1` + dynamic model discovery), Direct Gemini, OpenAI/Anthropic/OpenRouter/DeepSeek/Groq/Ollama, routing modes, fallback chain, and INR 0 strict paid-provider guard.
 - **Phase 4:** Job Hunter + Platform Verifier upgrades (`platform_policies` registry, source URLs, last verified dates, disabling automation when permission is unclear).
 - **Phase 5:** Account & Profile Manager + Proposal & Client Communication upgrades + strict content-hash bound approvals across all 14 gated actions.
 - **Phase 6:** Chrome DevTools MCP (`chrome://inspect/#remote-debugging`), Playwright CDP (`connect_over_cdp`), Manual Handoff, prompt-injection sanitization, remote `WAITING_FOR_LOCAL_WORKER` browser worker + `start_browser_worker.bat`.

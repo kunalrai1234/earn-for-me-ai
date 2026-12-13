@@ -34,8 +34,10 @@ from .schemas import (
     UserProfile,
     WorkerCheckpoint,
     WorkerRegistration,
+    new_id,
     utc_now_iso,
 )
+from .dedup import compute_job_fingerprint, is_external_mutating_action
 from ..security import (
     ApprovalRequiredError,
     DuplicateAccountError,
@@ -46,6 +48,10 @@ from ..security import (
 
 class ControlPlaneConflictError(RuntimeError):
     """Raised when a competing manager tries to claim an active Control Plane lease."""
+
+
+class StaleFencingTokenError(RuntimeError):
+    """Raised when a worker attempts a queue checkpoint/completion with an expired or superseded fencing token."""
 
 
 SCHEMA_SQL = """
@@ -157,6 +163,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     client_hire_rate REAL NOT NULL DEFAULT 0.0,
     client_account_age_days INTEGER NOT NULL DEFAULT 0,
     url TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'discovered',
     discovered_at TEXT NOT NULL,
     UNIQUE(platform_id, external_job_id)
@@ -355,6 +362,8 @@ CREATE TABLE IF NOT EXISTS task_queue (
     target_env TEXT NOT NULL DEFAULT 'cloud',
     assigned_agent TEXT NOT NULL,
     payload_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
+    fencing_token INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'queued',
     lease_owner TEXT,
     lease_expires_at TEXT,
@@ -715,11 +724,32 @@ class DatabaseManager:
                     conn.execute("ALTER TABLE task_queue ADD COLUMN queue_lane TEXT NOT NULL DEFAULT 'client_work'")
                 if "priority" not in tq_cols:
                     conn.execute("ALTER TABLE task_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
+                if "idempotency_key" not in tq_cols:
+                    conn.execute("ALTER TABLE task_queue ADD COLUMN idempotency_key TEXT")
+                if "fencing_token" not in tq_cols:
+                    conn.execute("ALTER TABLE task_queue ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0")
+                job_cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+                if "fingerprint" not in job_cols:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
                     ON tasks(idempotency_key)
                     WHERE idempotency_key IS NOT NULL
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_task_queue_idempotency
+                    ON task_queue(idempotency_key)
+                    WHERE idempotency_key IS NOT NULL
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_fingerprint
+                    ON jobs(fingerprint)
+                    WHERE fingerprint != ''
                 """
             )
 
@@ -1185,10 +1215,21 @@ class DatabaseManager:
     # Jobs & Verifications
     # ------------------------------------------------------------------
     def upsert_job(self, job: JobPosting) -> tuple[int, bool]:
+        fp = job.fingerprint or compute_job_fingerprint(
+            platform_name=job.platform_name,
+            title=job.title,
+            client_name=job.client_name,
+            url=job.url,
+            external_job_id=job.external_job_id,
+        )
         with self.connect() as conn:
             existing = conn.execute(
-                "SELECT id FROM jobs WHERE platform_id = ? AND external_job_id = ?",
-                (job.platform_id, job.external_job_id),
+                """
+                SELECT id FROM jobs
+                WHERE (platform_id = ? AND external_job_id = ?) OR (fingerprint != '' AND fingerprint = ?)
+                LIMIT 1
+                """,
+                (job.platform_id, job.external_job_id, fp),
             ).fetchone()
             if existing:
                 jid = int(existing["id"])
@@ -1200,8 +1241,8 @@ class DatabaseManager:
                     skills_required_json, requirements_json, budget_min, budget_max, budget_type,
                     currency, deadline_days, estimated_hours, client_name, client_verified_payment,
                     client_rating, client_jobs_posted, client_hire_rate, client_account_age_days,
-                    url, status, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    url, fingerprint, status, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job.platform_id,
@@ -1225,6 +1266,7 @@ class DatabaseManager:
                     job.client_hire_rate,
                     job.client_account_age_days,
                     job.url,
+                    fp,
                     job.status,
                     job.discovered_at,
                 ),
@@ -1255,6 +1297,7 @@ class DatabaseManager:
             client_hire_rate=r["client_hire_rate"],
             client_account_age_days=r["client_account_age_days"],
             url=r["url"],
+            fingerprint=r["fingerprint"] if "fingerprint" in r.keys() else "",
             status=r["status"],
             discovered_at=r["discovered_at"],
         )
@@ -1699,6 +1742,13 @@ class DatabaseManager:
         if tx.tx_type == "withdrawal" and tx.approval_status != ApprovalStatus.APPROVED.value:
             raise ApprovalRequiredError("Withdrawals require explicit human approval.")
         with self.connect() as conn:
+            if tx.tx_type == "earning" and tx.platform_confirmation_id:
+                existing = conn.execute(
+                    "SELECT id FROM transactions WHERE tx_type = 'earning' AND platform_confirmation_id = ?",
+                    (tx.platform_confirmation_id.strip(),),
+                ).fetchone()
+                if existing:
+                    return int(existing["id"])
             cur = conn.execute(
                 """
                 INSERT INTO transactions (
@@ -2105,18 +2155,27 @@ class DatabaseManager:
             conn.execute("UPDATE skill_gaps SET status = ? WHERE skill_name = ?", (status, skill_name))
 
     # ------------------------------------------------------------------
-    # Distributed Task Queue & Worker Checkpoints
+    # Distributed Task Queue, Fenced Task Leases & Reconciliation
     # ------------------------------------------------------------------
     def enqueue_task(self, qtask: QueuedTask) -> str:
         assert_no_plaintext_secrets(qtask.payload)
         with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            if qtask.idempotency_key:
+                existing = conn.execute(
+                    "SELECT queue_id FROM task_queue WHERE idempotency_key = ?",
+                    (qtask.idempotency_key,),
+                ).fetchone()
+                if existing:
+                    return str(existing["queue_id"])
             conn.execute(
                 """
                 INSERT INTO task_queue (
                     queue_id, task_type, queue_lane, priority, target_env, assigned_agent, payload_json,
-                    status, lease_owner, lease_expires_at, attempt, max_attempts,
-                    checkpoint_json, result_json, error_info, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    idempotency_key, fencing_token, status, lease_owner, lease_expires_at,
+                    attempt, max_attempts, checkpoint_json, result_json, error_info, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     qtask.queue_id,
@@ -2126,6 +2185,8 @@ class DatabaseManager:
                     qtask.target_env,
                     qtask.assigned_agent,
                     json.dumps(qtask.payload),
+                    qtask.idempotency_key,
+                    qtask.fencing_token,
                     qtask.status,
                     qtask.lease_owner,
                     qtask.lease_expires_at,
@@ -2141,6 +2202,7 @@ class DatabaseManager:
             return qtask.queue_id
 
     def _row_to_queued_task(self, r: sqlite3.Row) -> QueuedTask:
+        keys = set(r.keys()) if hasattr(r, "keys") else set()
         return QueuedTask(
             queue_id=r["queue_id"],
             task_type=r["task_type"],
@@ -2149,6 +2211,8 @@ class DatabaseManager:
             target_env=r["target_env"],
             assigned_agent=r["assigned_agent"],
             payload=json.loads(r["payload_json"]),
+            idempotency_key=r["idempotency_key"] if "idempotency_key" in keys else None,
+            fencing_token=int(r["fencing_token"]) if "fencing_token" in keys else 0,
             status=r["status"],
             lease_owner=r["lease_owner"],
             lease_expires_at=r["lease_expires_at"],
@@ -2161,19 +2225,62 @@ class DatabaseManager:
             updated_at=r["updated_at"],
         )
 
+    def _sweep_expired_leases_tx(self, conn: Any, now: str) -> dict[str, list[str]]:
+        """Reclaim expired leases inside an active DB transaction, reconciling external mutations safely."""
+        expired = conn.execute(
+            """
+            SELECT queue_id, task_type FROM task_queue
+            WHERE status = 'leased' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?
+            """,
+            (now,),
+        ).fetchall()
+        reconciled: list[str] = []
+        requeued: list[str] = []
+        for row in expired:
+            qid = str(row["queue_id"])
+            if is_external_mutating_action(str(row["task_type"])):
+                conn.execute(
+                    """
+                    UPDATE task_queue
+                    SET status = 'needs_reconciliation', lease_owner = NULL, lease_expires_at = NULL,
+                        error_info = 'Worker lease expired during external action; reconcile before retry.',
+                        updated_at = ?
+                    WHERE queue_id = ? AND status = 'leased'
+                    """,
+                    (now, qid),
+                )
+                reconciled.append(qid)
+            else:
+                conn.execute(
+                    """
+                    UPDATE task_queue
+                    SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+                    WHERE queue_id = ? AND status = 'leased'
+                    """,
+                    (now, qid),
+                )
+                requeued.append(qid)
+            conn.execute(
+                "UPDATE task_leases SET released_at = ? WHERE queue_id = ? AND released_at IS NULL",
+                (now, qid),
+            )
+        return {"reconciled": reconciled, "requeued": requeued}
+
+    def sweep_expired_leases(self) -> dict[str, list[str]]:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            return self._sweep_expired_leases_tx(conn, now)
+
     def lease_next_task(
         self, *, worker_id: str, target_env: str, lease_expires_at: str, queue_lane: str | None = None
     ) -> QueuedTask | None:
         now = utc_now_iso()
         with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE task_queue
-                SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
-                WHERE status = 'leased' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?
-                """,
-                (now, now),
-            )
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            self._sweep_expired_leases_tx(conn, now)
             if queue_lane:
                 row = conn.execute(
                     """
@@ -2194,30 +2301,106 @@ class DatabaseManager:
                 ).fetchone()
             if not row:
                 return None
-            qid = row["queue_id"]
+            qid = str(row["queue_id"])
+            keys = set(row.keys()) if hasattr(row, "keys") else set()
+            next_token = (int(row["fencing_token"]) if "fencing_token" in keys else 0) + 1
             cur = conn.execute(
                 """
                 UPDATE task_queue
                 SET status = 'leased', lease_owner = ?, lease_expires_at = ?,
-                    attempt = attempt + 1, updated_at = ?
+                    fencing_token = ?, attempt = attempt + 1, updated_at = ?
                 WHERE queue_id = ? AND status = 'queued'
                 """,
-                (worker_id, lease_expires_at, now, qid),
+                (worker_id, lease_expires_at, next_token, now, qid),
             )
             if cur.rowcount == 0:
                 return None
+            conn.execute(
+                """
+                INSERT INTO task_leases (lease_id, queue_id, worker_id, fencing_token, acquired_at, expires_at, released_at)
+                VALUES (?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(queue_id) DO UPDATE SET
+                    lease_id = excluded.lease_id,
+                    worker_id = excluded.worker_id,
+                    fencing_token = excluded.fencing_token,
+                    acquired_at = excluded.acquired_at,
+                    expires_at = excluded.expires_at,
+                    released_at = NULL
+                """,
+                (new_id("lease"), qid, worker_id, next_token, now, lease_expires_at),
+            )
+            conn.execute(
+                """
+                UPDATE workers SET status = 'busy', active_task_id = ?, last_heartbeat = ?
+                WHERE worker_id = ? AND status != 'disabled'
+                """,
+                (qid, now, worker_id),
+            )
             updated = conn.execute("SELECT * FROM task_queue WHERE queue_id = ?", (qid,)).fetchone()
             return self._row_to_queued_task(updated) if updated else None
 
-    def update_queued_task_checkpoint(self, queue_id: str, checkpoint: dict[str, Any], lease_expires_at: str) -> None:
+    def _assert_lease_fencing(
+        self, conn: Any, queue_id: str, fencing_token: int | None, worker_id: str | None
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT queue_id, task_type, status, lease_owner, fencing_token FROM task_queue WHERE queue_id = ?",
+            (queue_id,),
+        ).fetchone()
+        if not row:
+            raise KeyError(f"Queued task '{queue_id}' does not exist.")
+        if fencing_token is not None:
+            if row["status"] != "leased" or int(row["fencing_token"]) != fencing_token:
+                raise StaleFencingTokenError(
+                    f"Stale fencing token {fencing_token} for '{queue_id}' "
+                    f"(active status={row['status']}, token={row['fencing_token']})."
+                )
+        if worker_id is not None and row["lease_owner"] != worker_id:
+            raise StaleFencingTokenError(
+                f"Worker '{worker_id}' does not hold active lease on '{queue_id}' (owner={row['lease_owner']})."
+            )
+        return row
+
+    def update_queued_task_checkpoint(
+        self,
+        queue_id: str,
+        checkpoint: dict[str, Any],
+        lease_expires_at: str,
+        *,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
         with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            if fencing_token is not None or worker_id is not None:
+                self._assert_lease_fencing(conn, queue_id, fencing_token, worker_id)
             conn.execute(
                 "UPDATE task_queue SET checkpoint_json = ?, lease_expires_at = ?, updated_at = ? WHERE queue_id = ?",
-                (json.dumps(checkpoint), lease_expires_at, utc_now_iso(), queue_id),
+                (json.dumps(checkpoint), lease_expires_at, now, queue_id),
+            )
+            conn.execute(
+                "UPDATE task_leases SET expires_at = ? WHERE queue_id = ? AND released_at IS NULL",
+                (lease_expires_at, queue_id),
             )
 
-    def complete_queued_task(self, queue_id: str, result: dict[str, Any]) -> None:
+    def complete_queued_task(
+        self,
+        queue_id: str,
+        result: dict[str, Any],
+        *,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
         with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT lease_owner FROM task_queue WHERE queue_id = ?", (queue_id,)
+            ).fetchone()
+            if fencing_token is not None or worker_id is not None:
+                row = self._assert_lease_fencing(conn, queue_id, fencing_token, worker_id)
             conn.execute(
                 """
                 UPDATE task_queue
@@ -2225,12 +2408,49 @@ class DatabaseManager:
                     result_json = ?, updated_at = ?
                 WHERE queue_id = ?
                 """,
-                (json.dumps(result), utc_now_iso(), queue_id),
+                (json.dumps(result), now, queue_id),
             )
+            conn.execute(
+                "UPDATE task_leases SET released_at = ? WHERE queue_id = ? AND released_at IS NULL",
+                (now, queue_id),
+            )
+            if row and row["lease_owner"]:
+                conn.execute(
+                    """
+                    UPDATE workers SET status = 'idle', active_task_id = '', last_heartbeat = ?
+                    WHERE worker_id = ? AND status != 'disabled'
+                    """,
+                    (now, row["lease_owner"]),
+                )
 
-    def fail_queued_task(self, queue_id: str, error_info: str, *, requeue: bool = False) -> None:
-        new_status = "queued" if requeue else "failed"
+    def fail_queued_task(
+        self,
+        queue_id: str,
+        error_info: str,
+        *,
+        requeue: bool = False,
+        fencing_token: int | None = None,
+        worker_id: str | None = None,
+        needs_reconciliation: bool = False,
+    ) -> None:
+        now = utc_now_iso()
         with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT task_type, lease_owner FROM task_queue WHERE queue_id = ?", (queue_id,)
+            ).fetchone()
+            if fencing_token is not None or worker_id is not None:
+                row = self._assert_lease_fencing(conn, queue_id, fencing_token, worker_id)
+            if needs_reconciliation:
+                new_status = "needs_reconciliation"
+            elif requeue:
+                if row and is_external_mutating_action(str(row["task_type"])):
+                    new_status = "needs_reconciliation"
+                else:
+                    new_status = "queued"
+            else:
+                new_status = "failed"
             conn.execute(
                 """
                 UPDATE task_queue
@@ -2238,8 +2458,84 @@ class DatabaseManager:
                     error_info = ?, updated_at = ?
                 WHERE queue_id = ?
                 """,
-                (new_status, error_info, utc_now_iso(), queue_id),
+                (new_status, error_info, now, queue_id),
             )
+            conn.execute(
+                "UPDATE task_leases SET released_at = ? WHERE queue_id = ? AND released_at IS NULL",
+                (now, queue_id),
+            )
+            if row and row["lease_owner"]:
+                conn.execute(
+                    """
+                    UPDATE workers SET status = 'idle', active_task_id = '', last_heartbeat = ?
+                    WHERE worker_id = ? AND status != 'disabled'
+                    """,
+                    (now, row["lease_owner"]),
+                )
+
+    def reconcile_queued_task(
+        self,
+        queue_id: str,
+        *,
+        confirmed_completed: bool,
+        confirmation_ref: str = "",
+        actor: str = "human_owner",
+    ) -> QueuedTask:
+        """Resolve an uncertain external-action task safely without duplicate execution."""
+        now = utc_now_iso()
+        with self.connect() as conn:
+            if not self.is_postgres:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM task_queue WHERE queue_id = ?", (queue_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Queued task '{queue_id}' not found for reconciliation.")
+            if confirmed_completed:
+                result_payload = {
+                    "reconciled": True,
+                    "confirmed_completed": True,
+                    "confirmation_ref": confirmation_ref,
+                    "reconciled_at": now,
+                }
+                conn.execute(
+                    """
+                    UPDATE task_queue
+                    SET status = 'completed', lease_owner = NULL, lease_expires_at = NULL,
+                        result_json = ?, error_info = '', updated_at = ?
+                    WHERE queue_id = ?
+                    """,
+                    (json.dumps(result_payload), now, queue_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE task_queue
+                    SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL,
+                        error_info = 'Reconciled as not executed; safe to retry', updated_at = ?
+                    WHERE queue_id = ?
+                    """,
+                    (now, queue_id),
+                )
+            updated = conn.execute("SELECT * FROM task_queue WHERE queue_id = ?", (queue_id,)).fetchone()
+            assert updated is not None
+            task_obj = self._row_to_queued_task(updated)
+        self.log_audit(
+            actor,
+            "external_action_reconciled",
+            "task_queue",
+            queue_id,
+            {"confirmed_completed": confirmed_completed, "confirmation_ref": confirmation_ref},
+        )
+        return task_obj
+
+    def list_task_leases(self, active_only: bool = False) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if active_only:
+                rows = conn.execute(
+                    "SELECT * FROM task_leases WHERE released_at IS NULL ORDER BY acquired_at DESC"
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM task_leases ORDER BY acquired_at DESC").fetchall()
+            return [dict(r) for r in rows]
 
     def list_queued_tasks(self, status: str | None = None, limit: int = 100) -> list[QueuedTask]:
         with self.connect() as conn:
